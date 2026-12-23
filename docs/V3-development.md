@@ -24,3 +24,5 @@
 预览版10：源类型与格式分离；解析 TVBox sites / lives 声明式配置，支持 type 0 XML CMS / type 1 JSON CMS、常见HTTP(S)播放列表与直接媒体、M3U/TXT、PLS/XSPF、RTSP/RTMP（VLC），不执行远程脚本、Jar或Spider。短剧按配置名称/分类识别；CMS保留原有查询参数、稳定vod_id、列表/详情、缺失海报补取、分类与关键词查询及自动翻页。多站点成功项单独导入。用户上传的两个配置仅验证结构，尚未连接其实际接口；真实网络、播放器与构建尚需验证，未知私有协议需独立适配。
 
 预览版11：新增声明式插件协议 xiaoli.source-adapter.v1（plugins 数组，format 为 cms-json/cms-xml/playlist/media-json/direct，api 或 url 为 HTTPS 媒体接口，kind 可选）。与已有媒体类型布局和解码器复用；仅识别第三方脚本清单并提示其运行环境不兼容，不下载执行外部 JS/JAR，不提供站点授权绕过。独立单元测试覆盖外部脚本识别、合法适配器、重复ID及非网络地址。尚未验证实际运行。
+
+预览版12：自动识别 JS/JAR/Python/Lua/WASM/DEX/APK/SO/ZIP/Kodi 描述及既有声明式播放格式；可执行插件仅存元数据、显示未启用，不加载代码，不宣称兼容这些运行时。新增网页链接分类，HTTP(S)网页经用户点击交给Android浏览器处理；保留所有媒体类型布局。统一本地、网络、私密Exo/VLC进度控件，3dp渐变轨道、圆形滑块、时间显示、按下预览及松手seek、无障碍进度语义，直播隐藏进度。新增格式识别测试，设备体验和编译尚待验证。

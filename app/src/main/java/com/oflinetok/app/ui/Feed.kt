@@ -939,69 +939,12 @@ private fun BurstHeart(at: Offset) {
 /** Thin progress bar at the bottom; drag or tap on it to seek. */
 @Composable
 private fun SeekBar(player: PlaybackTimeline, modifier: Modifier = Modifier) {
-    var position by remember { mutableLongStateOf(0L) }
-    var duration by remember { mutableLongStateOf(0L) }
-    var dragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(0f) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(player) {
-        while (true) {
-            position = player.currentPosition
-            duration = player.duration.coerceAtLeast(0L)
-            delay(100)
-        }
+    var position by remember(player){mutableLongStateOf(0L)}
+    var duration by remember(player){mutableLongStateOf(0L)}
+    LaunchedEffect(player){
+        while(true){position=player.currentPosition;duration=player.duration.coerceAtLeast(0L);delay(120)}
     }
-
-    val fraction = when {
-        dragging -> dragFraction
-        duration > 0 -> (position.toFloat() / duration).coerceIn(0f, 1f)
-        else -> 0f
-    }
-
-    Box(
-        modifier
-            .fillMaxWidth()
-            .height(20.dp)
-            .pointerInput(player) {
-                detectTapGestures { pos ->
-                    if (duration > 0) player.seekTo((pos.x / size.width * duration).toLong())
-                }
-            }
-            .pointerInput(player) {
-                detectHorizontalDragGestures(
-                    onDragStart = { pos ->
-                        dragging = true
-                        dragFraction = (pos.x / size.width).coerceIn(0f, 1f)
-                    },
-                    onDragEnd = {
-                        if (duration > 0) player.seekTo((dragFraction * duration).toLong())
-                        scope.launch {
-                            delay(150)
-                            dragging = false
-                        }
-                    },
-                    onDragCancel = { dragging = false },
-                ) { change, _ ->
-                    dragFraction = (change.position.x / size.width).coerceIn(0f, 1f)
-                }
-            },
-        contentAlignment = Alignment.BottomStart,
-    ) {
-        val barHeight = if (dragging) 5.dp else 2.dp
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(barHeight)
-                .background(Color.White.copy(alpha = 0.25f)),
-        )
-        Box(
-            Modifier
-                .fillMaxWidth(fraction)
-                .height(barHeight)
-                .background(Color.White.copy(alpha = if (dragging) 1f else 0.8f)),
-        )
-    }
+    MediaSeekControl(position,duration,{target->player.seekTo(target);position=target},modifier,overlay=true)
 }
 
 @Composable

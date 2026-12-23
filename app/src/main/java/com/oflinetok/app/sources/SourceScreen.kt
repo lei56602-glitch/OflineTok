@@ -54,7 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class SourceDraft(val original:MediaSource?=null,val name:String="",val url:String="",val kind:SourceKind?=null,val file:Uri?=null)
+private data class SourceDraft(val original:MediaSource?=null,val name:String="",val url:String="",val kind:SourceKind?=null,val file:Uri?=null,val fileFormat:SourceFormat.Type=SourceFormat.Type.UNKNOWN)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,7 +99,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
             val title=runCatching{context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{if(it.moveToFirst())it.getString(0)else null}}.getOrNull()
-            draft=SourceDraft(name=title?.substringBeforeLast('.')?:"导入播放源",file=uri)
+            draft=SourceDraft(name=title?.substringBeforeLast('.')?:"导入播放源",file=uri,fileFormat=SourceFormat.byName(title?:uri.lastPathSegment.orEmpty()))
         }
     }
     fun submit(d:SourceDraft){
@@ -111,7 +111,11 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
                     val existing=d.original
                     val id=existing?.id?:java.util.UUID.randomUUID().toString()
                     val imported=when{
-                        d.file!=null->SourceCatalog.importSources(d.name,"",SourceCatalog.readFile(context,d.file),d.kind,id)
+                        d.file!=null->{
+                            val format=d.fileFormat.takeUnless{it==SourceFormat.Type.UNKNOWN}?:SourceFormat.byName(d.file.lastPathSegment.orEmpty())
+                            if(format.executable)listOf(SourceCatalog.metadataFile(d.name,format,id))
+                            else SourceCatalog.importSources(d.name,"",SourceCatalog.readFile(context,d.file),d.kind,id)
+                        }
                         existing!=null&&existing.url.isBlank()&&d.url.isBlank()->listOf(existing.copy(name=d.name.ifBlank{existing.name},kind=d.kind,
                             items=existing.items.map{it.copy(kind=d.kind?:it.kind)}))
                         else->SourceCatalog.loadSources(d.name,d.url.trim(),d.kind,id)
@@ -179,6 +183,15 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     val hasNext=activeSources.any{s->s.cms&&(remoteRows[s.id]?:s).let{it.page<it.pageCount}}
     fun open(item:NetworkItem){
         if(busy)return
+        if(item.item.kind==SourceKind.Plugin){message=item.item.description;return}
+        if(item.item.kind==SourceKind.Web){
+            val address=item.item.externalUrl
+            if(!SourceCatalog.allowed(address)){message="无效的网页链接";return}
+            runCatching{
+                context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse(address)).addCategory(android.content.Intent.CATEGORY_BROWSABLE))
+            }.onFailure{message="未找到可打开链接的浏览器"}
+            return
+        }
         if(item.item.kind==SourceKind.Film||item.item.kind==SourceKind.Drama){
             val source=sources.firstOrNull{it.id==item.sourceId}?:return
             busy=true
@@ -252,7 +265,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             else key(currentKind,group,search,sourceFilter){
                 val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt("grid:"+currentKind?.name,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
                 DisposableEffect(state,currentKind){onDispose{prefs.edit().putInt("grid:"+currentKind?.name,state.firstVisibleItemIndex).apply()}}
-                LazyVerticalGrid(columns=GridCells.Fixed(3),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
+                LazyVerticalGrid(columns=GridCells.Fixed(if(currentKind==SourceKind.Plugin||currentKind==SourceKind.Web)2 else 3),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     items(shown,key={it.key}){item->SourceCard(item,item.key in favorites){open(item)}}
                     if(hasNext||pageError!=null)item(span={GridItemSpan(maxLineSpan)}){
@@ -287,7 +300,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
                 Spacer(Modifier.height(12.dp));Text("类型",color=MediaMuted)
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(vertical=6.dp)){
                     item{SourcePill("自动识别",kind==null){kind=null}}
-                    items(SourceKind.entries){k->SourcePill(k.label,kind==k){kind=k}}
+                    items(SourceKind.entries.filter{it!=SourceKind.Plugin}){k->SourcePill(k.label,kind==k){kind=k}}
                 }
                 Spacer(Modifier.height(8.dp))
                 Button(enabled=!busy&&(d.file!=null||d.original?.url==""||SourceCatalog.playable(url.trim())),onClick={submit(d.copy(name=name.trim(),url=url.trim(),kind=kind))},modifier=Modifier.fillMaxWidth().height(52.dp)){
@@ -364,6 +377,14 @@ private fun SourceCard(row:NetworkItem,favorite:Boolean,onClick:()->Unit){
     val context=LocalContext.current
     val item=row.item
     val live=item.kind==SourceKind.Live
+    if(item.kind==SourceKind.Plugin||item.kind==SourceKind.Web){
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MediaSurface).clickable(onClick=onClick).padding(12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
+            Icon(if(item.kind==SourceKind.Web)Icons.Filled.OpenInBrowser else Icons.Filled.Extension,null,tint=MediaAccent,modifier=Modifier.size(28.dp))
+            Text(item.title,color=Color.White,style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text(if(item.kind==SourceKind.Web)"浏览器打开"else item.category+" · 未启用",color=MediaMuted,style=MaterialTheme.typography.labelSmall)
+        }
+        return
+    }
     Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick=onClick)){
         Box(Modifier.fillMaxWidth().aspectRatio(if(live)1.6f else .67f).background(Brush.linearGradient(listOf(Color(0xFF293945),MediaSurface))),contentAlignment=Alignment.Center){
             if(item.cover.isNotBlank())AsyncImage(

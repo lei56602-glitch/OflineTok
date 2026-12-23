@@ -11,7 +11,7 @@ import java.net.URL
 import java.util.UUID
 
 internal enum class SourceKind(val label:String){
-    Video("网络视频"),Live("电视直播"),Film("影视点播"),Drama("短剧");
+    Video("网络视频"),Live("电视直播"),Film("影视点播"),Drama("短剧"),Web("网页链接"),Plugin("插件管理");
     companion object{
         fun parse(s:String?):SourceKind?=entries.firstOrNull{it.name.equals(s,true)||it.label==s}
             ?:when(s?.lowercase()){
@@ -23,7 +23,7 @@ internal enum class SourceKind(val label:String){
 internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
-    val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="")
+    val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="")
 internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList())
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
@@ -84,12 +84,30 @@ internal object SourceCatalog{
     }
     // TVBox configurations are catalogues of endpoints, not playable items.
     // Only declarative HTTP(S) sources are supported; no downloaded code or scripts are executed.
+    private fun pluginSource(name:String,id:String,entries:List<Pair<String,SourceFormat.Type>>):MediaSource{
+        val items=entries.mapIndexed{i,(title,type)->SourceMedia(i.toString(),title,category=type.label,
+            description="已识别 "+type.label+"；尚无兼容运行时，仅保存插件名称和格式。",kind=SourceKind.Plugin,episodes=emptyList())}
+        return MediaSource(id,name.ifBlank{"插件配置"},"",SourceKind.Plugin,items)
+    }
+    fun metadataFile(name:String,format:SourceFormat.Type,id:String):MediaSource=
+        pluginSource(name,id,listOf(name.ifBlank{"外部插件"} to format))
+    private fun webSource(name:String,address:String,id:String):MediaSource{
+        require(allowed(address)){"无法打开此网页地址"}
+        val title=name.ifBlank{Uri.parse(address).host?:"网页链接"}
+        return MediaSource(id,title,address,SourceKind.Web,listOf(SourceMedia("web",title,category="外部网页",
+            kind=SourceKind.Web,episodes=emptyList(),externalUrl=address)))
+    }
     fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url):List<MediaSource>{
+        val detected=SourceFormat.byContent(text)
+        if(detected.executable)return listOf(metadataFile(name,detected,id))
+        if(detected==SourceFormat.Type.WEB&&allowed(base))return listOf(webSource(name,base,id))
         val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
         val pluginManifest=root?.let{SourcePluginManifest.inspect(it,base)}
         if(pluginManifest!=null){
-            require(pluginManifest.adapters.isNotEmpty()){
-                "检测到 ${pluginManifest.total} 个外部插件配置。当前支持 xiaoli.source-adapter.v1 声明式接口；该文件需要其他软件的专用插件运行引擎，不能直接导入。"
+            if(pluginManifest.adapters.isEmpty()){
+                val entries=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
+                require(entries.isNotEmpty()){"未知插件协议，未找到可识别的声明式接口或插件格式"}
+                return listOf(pluginSource(name.ifBlank{root?.optString("name").orEmpty()},id,entries))
             }
             val imported=pluginManifest.adapters.mapIndexedNotNull{index,adapter->
                 val sid=if(pluginManifest.adapters.size==1)id else id+":adapter:"+index
@@ -106,8 +124,10 @@ internal object SourceCatalog{
                     }
                 }.getOrNull()
             }
-            require(imported.isNotEmpty()){ "插件声明已识别，但媒体接口没有返回可用数据。" }
-            return imported
+            val metadata=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
+            val result=imported+(if(metadata.isNotEmpty())listOf(pluginSource(name,id+":plugins",metadata))else emptyList())
+            require(result.isNotEmpty()){ "插件声明已识别，但媒体接口没有返回可用数据。" }
+            return result
         }
         val sites=root?.optJSONArray("sites")?:JSONArray()
         val lives=root?.optJSONArray("lives")?:JSONArray()
@@ -138,15 +158,21 @@ internal object SourceCatalog{
                 imported
             }.onSuccess{result.add(it)}.onFailure{errors.add(title+"："+(it.localizedMessage?:"直播源不可用"))}
         }
+        val metadata=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
+        if(metadata.isNotEmpty())result.add(pluginSource(name,id+":plugins",metadata))
         require(result.isNotEmpty()){if(errors.isEmpty())"配置未包含支持的 HTTP(S) 站点"else errors.take(4).joinToString("\n")}
         return result
     }
     fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString()):List<MediaSource>{
         require(playable(url)){"请输入有效的网络播放地址"}
-        val suffix=Uri.parse(url).lastPathSegment.orEmpty().substringAfterLast('.').lowercase()
-        require(suffix !in setOf("js","mjs","cjs","jar","dex","apk","so","wasm")){"这是外部程序或插件脚本，不是媒体地址。请使用声明式媒体 API 或播放列表。"}
+        val format=SourceFormat.byName(Uri.parse(url).lastPathSegment.orEmpty())
+        if(format.executable)return listOf(metadataFile(name.ifBlank{Uri.parse(url).lastPathSegment.orEmpty()},format,id))
+        if(kind==SourceKind.Web&&allowed(url))return listOf(webSource(name,url,id))
         if(!allowed(url)||direct(url))return listOf(directSource(name,url,kind?:if(!allowed(url))SourceKind.Live else SourceKind.Video,id))
         val response=fetch(url)
+        if(response.type.contains("text/html",true)||SourceFormat.byContent(response.text)==SourceFormat.Type.WEB)return listOf(webSource(name,response.url,id))
+        val detected=SourceFormat.byContent(response.text)
+        if(detected.executable)return listOf(metadataFile(name.ifBlank{Uri.parse(url).host.orEmpty()},detected,id))
         if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl")||response.text.isBlank())
             return listOf(directSource(name,response.url,kind?:SourceKind.Video,id))
         val root=runCatching{JSONObject(response.text)}.getOrNull()
@@ -437,7 +463,7 @@ internal object SourceCatalog{
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
         sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("items",JSONArray().apply{
-            s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("episodes",JSONArray().apply{
+            s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
         }))}
@@ -453,7 +479,7 @@ internal object SourceCatalog{
                 SourceMedia(i.getString("id"),i.getString("title"),i.optString("cover"),i.optString("category"),i.optString("description"),SourceKind.parse(i.optString("kind"))?:SourceKind.Video,(0 until eps.length()).map{k->
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
-                },i.optString("remoteId"),i.optString("channelId"))
+                },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"))
             },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty())
         }
     }.getOrDefault(emptyList())

@@ -219,10 +219,10 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
         }
         AnimatedVisibility(visible=visible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
             Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha=.65f)).navigationBarsPadding().padding(8.dp)){
-                if(!live&&duration>0)Slider(value=(position.toFloat()/duration).coerceIn(0f,1f),onValueChange={fraction->position=(duration*fraction).toLong();timeline?.seekTo(position)})
+                if(!live&&duration>0)MediaSeekControl(position,duration,{target->position=target;timeline?.seekTo(target)})
                 Row(verticalAlignment=Alignment.CenterVertically){
                     IconButton(onClick={playing=!playing}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"播放暂停",tint=Color.White)}
-                    Text(if(live)"直播"else if(duration>0)formatDuration(position)+" / "+formatDuration(duration)else"",color=Color.White,modifier=Modifier.weight(1f))
+                    Text(if(live)"直播"else"",color=Color.White,modifier=Modifier.weight(1f))
                     Box{
                         IconButton(onClick={settings=true}){Icon(Icons.Filled.Settings,"播放设置",tint=Color.White)}
                         DropdownMenu(expanded=settings,onDismissRequest={settings=false}){

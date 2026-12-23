@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.oflinetok.app.ui.MediaSeekControl
 import com.oflinetok.app.ui.VlcPlayback
 import com.oflinetok.app.ui.VlcSurface
 import com.oflinetok.app.ui.COMPAT_FIRST
@@ -124,7 +125,7 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
             }
             if(!failed)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={toggle()}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"播放"else"暂停")}
-                Slider(value=if(duration>0L)(position.toFloat()/duration).coerceIn(0f,1f)else 0f,onValueChange={fraction->if(duration>0L){position=(duration*fraction).toLong();player.seekTo(position)}},enabled=duration>0L,modifier=Modifier.weight(1f))
+                MediaSeekControl(position,duration,{target->position=target;player.seekTo(target)},Modifier.weight(1f))
             }
         }
     }
@@ -159,9 +160,7 @@ private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modi
             if(failed)Text("此私密视频暂无法解码")
         }
         if(playback!=null&&!failed){
-            Slider(value=if(duration>0L)position.toFloat()/duration else 0f,onValueChange={fraction->
-                if(duration>0L){position=(fraction*duration).toLong();playback.seekTo(position)}
-            },enabled=duration>0L)
+            MediaSeekControl(position,duration,{target->position=target;playback.seekTo(target)})
             TextButton(onClick={playing=!playing;playback.setPlaying(playing)}){Text(if(playing)"暂停"else"播放")}
         }
     }
