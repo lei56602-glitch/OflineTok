@@ -94,6 +94,9 @@ internal fun performMediaFile(context: Context, uri: Uri, name: String?, already
     }
 }
 
+internal val LocalBatchVideoRemoved = staticCompositionLocalOf<(VideoItem)->Unit>{ {} }
+internal val LocalBatchVideoRefresh = staticCompositionLocalOf<()->Unit>{ {} }
+
 @Composable
 internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit) {
     val context = LocalContext.current
@@ -152,7 +155,7 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
             mode = "menu"
             input = video.fileName.substringBeforeLast('.')
         }
-    }) { content() }
+    }, LocalBatchVideoRemoved provides { video -> vm.onVideoFileChanged(video,null) }, LocalBatchVideoRefresh provides { vm.load(forceScan = true) }) { content() }
 
     selected?.let { video ->
         var absolute by remember(video.uri, video.fileName) { mutableStateOf(video.absolutePath ?: if (video.uri.scheme == "file") video.uri.path else null) }

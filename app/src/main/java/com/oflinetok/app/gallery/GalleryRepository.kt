@@ -43,6 +43,7 @@ internal data class GalleryPhoto(
     val size: Long,
     val width: Int,
     val height: Int,
+    val absolutePath: String? = null,
 )
 
 internal val photoPermissions: Array<String> = when {
@@ -75,7 +76,7 @@ internal object GalleryRepository {
             MediaStore.Images.Media.MIME_TYPE, MediaStore.Images.Media.BUCKET_ID,
             MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.DATE_ADDED,
             MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.SIZE,
-            MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.MediaColumns.DATA,
         ) + if (Build.VERSION.SDK_INT >= 29) arrayOf(MediaStore.MediaColumns.VOLUME_NAME) else emptyArray<String>()
         val photos = mutableListOf<GalleryPhoto>()
         context.contentResolver.query(source, projection,
@@ -86,7 +87,7 @@ internal object GalleryRepository {
                 val mime = cursor.getString(2).orEmpty()
                 if (!mime.startsWith("image/", ignoreCase = true)) continue
                 val id = cursor.getLong(0)
-                val volume = if (Build.VERSION.SDK_INT >= 29) cursor.getString(10) else null
+                val volume = if (Build.VERSION.SDK_INT >= 29) cursor.getString(11) else null
                 val volumeUri = if (Build.VERSION.SDK_INT >= 29 && !volume.isNullOrBlank())
                     MediaStore.Images.Media.getContentUri(volume) else source
                 photos += GalleryPhoto(
@@ -95,7 +96,7 @@ internal object GalleryRepository {
                     albumId = (volume ?: "") + ":" + cursor.getString(3).orEmpty(),
                     album = cursor.getString(4)?.takeIf { it.isNotBlank() } ?: "其他图片",
                     dateAdded = cursor.getLong(5), dateModified = cursor.getLong(6),
-                    size = cursor.getLong(7), width = cursor.getInt(8), height = cursor.getInt(9),
+                    size = cursor.getLong(7), width = cursor.getInt(8), height = cursor.getInt(9), absolutePath = cursor.getString(10),
                 )
             }
         }

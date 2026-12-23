@@ -1,6 +1,10 @@
 package com.oflinetok.app.gallery
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -74,13 +78,18 @@ internal fun PhotoFileActions(
         when (mode) {
             "menu" -> AlertDialog(
                 onDismissRequest = dismiss,
-                title = { Text("管理图片") }, text = { Text(photo.name) },
+                title = { Text("管理图片") }, text = { Column { Text(photo.name);TextButton(onClick={mode="path"}){Text("查看详细路径")} } },
                 confirmButton = { TextButton(onClick = { mode = "rename" }) { Text("重命名") } },
                 dismissButton = {
                     TextButton(onClick = { mode = "delete" }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
                     TextButton(onClick = dismiss) { Text("取消") }
                 },
             )
+            "path" -> AlertDialog(onDismissRequest={mode="menu"},title={Text("图片详细路径")},text={SelectionContainer{Text(photo.absolutePath?:photo.uri.toString())}},
+                confirmButton={TextButton(onClick={
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("图片位置",photo.absolutePath?:photo.uri.toString()))
+                    mode="menu"
+                }){Text("复制路径")}},dismissButton={TextButton(onClick={mode="menu"}){Text("返回")}})
             "rename" -> {
                 val suffix = photo.name.substringAfterLast('.', "").takeIf { photo.name.contains('.') && it.isNotEmpty() }
                 val name = input.trim() + (suffix?.let { ".$it" } ?: "")

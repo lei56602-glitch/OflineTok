@@ -23,6 +23,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
+import com.oflinetok.app.ui.BatchMedia
+import com.oflinetok.app.ui.BatchMediaPanel
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -65,6 +69,14 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf("最新") }
     var sortOpen by remember { mutableStateOf(false) }
+    val favoritePrefs = remember { context.getSharedPreferences("photo_favorites", android.content.Context.MODE_PRIVATE) }
+    var favorites by remember { mutableStateOf(favoritePrefs.getStringSet("uris", emptySet()).orEmpty().toSet()) }
+    var favoriteOnly by remember { mutableStateOf(false) }
+    fun favorite(photo:GalleryPhoto) {
+        val id=photo.uri.toString()
+        favorites=if(id in favorites)favorites-id else favorites+id
+        favoritePrefs.edit().putStringSet("uris",favorites).apply()
+    }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permitted = hasPhotoPermission(context)
@@ -105,8 +117,8 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     DisposableEffect(Unit) { onDispose { viewerCallback(false) } }
 
     val albums = remember(photos) { photos.groupBy { it.albumId }.entries.sortedByDescending { it.value.size } }
-    val shown = remember(photos, albumId, query, sort) {
-        val filtered = photos.filter { (albumId == null || it.albumId == albumId) && it.name.contains(query.trim(), true) }
+    val shown = remember(photos, albumId, query, sort, favoriteOnly, favorites) {
+        val filtered = photos.filter { (albumId == null || it.albumId == albumId) && it.name.contains(query.trim(), true) && (!favoriteOnly || it.uri.toString() in favorites) }
         when (sort) {
             "名称" -> filtered.sortedBy { it.name.lowercase() }
             "大小" -> filtered.sortedByDescending { it.size }
@@ -131,7 +143,7 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     } else if (editing != null) {
         PhotoEditor(editing!!, onBack = { editing = null }, onSaved = { revision++; editing = null })
     } else if (viewerOpen && shown.isNotEmpty()) {
-        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manage = it }, onEdit = { editing = it })
+        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manage = it }, onEdit = { editing = it }, favorites = favorites, onFavorite = { favorite(it) })
     } else {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -154,9 +166,10 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                 Text("目前仅授权部分图片，点击选择更多")
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(selected = albumId == null, onClick = { albumId = null }, label = { Text("全部图片") }) }
+                item { FilterChip(selected = albumId == null && !favoriteOnly, onClick = { albumId = null; favoriteOnly = false }, label = { Text("全部图片") }) }
+                item { FilterChip(selected = favoriteOnly, onClick = { albumId = null; favoriteOnly = !favoriteOnly }, label = { Text("收藏") }) }
                 items(albums, key = { it.key }) { album ->
-                    FilterChip(selected = albumId == album.key, onClick = { albumId = album.key },
+                    FilterChip(selected = albumId == album.key && !favoriteOnly, onClick = { albumId = album.key; favoriteOnly = false },
                         label = { Text("${album.value.first().album}（${album.value.size}）") })
                 }
             }
@@ -169,7 +182,12 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                     }
                 }
             } else {
-                PhotoGrid(shown, onOpen = { opened = it.uri }, onManage = { manage = it }, modifier = Modifier.weight(1f).fillMaxWidth())
+                BatchMediaPanel(shown.map{BatchMedia(it.uri,it.name,it.mimeType)}, onRemoved = { uri ->
+                    photos=photos.filterNot{it.uri==uri}
+                    favorites=favorites-uri.toString();favoritePrefs.edit().putStringSet("uris",favorites).apply()
+                }, onRefresh={revision++}, modifier=Modifier.weight(1f).fillMaxWidth()) { selected,toggle,gridModifier ->
+                    PhotoGrid(shown,onOpen={opened=it.uri},onManage={manage=it},modifier=gridModifier,selected=selected,onToggle=toggle)
+                }
             }
         }
     }
@@ -181,6 +199,7 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                 val previousIndex = shown.indexOfFirst { it.uri == photo.uri }
                 val remaining = shown.filterNot { it.uri == photo.uri }
                 photos = photos.filterNot { it.uri == photo.uri }
+                favorites=favorites-photo.uri.toString();favoritePrefs.edit().putStringSet("uris",favorites).apply()
                 if (opened == photo.uri) opened = remaining.getOrNull(previousIndex.coerceIn(0, (remaining.size - 1).coerceAtLeast(0)))?.uri
             } else {
                 photos = photos.map { if (it.uri == photo.uri) it.copy(name = name) else it }
@@ -191,13 +210,16 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun PhotoViewer(
+internal fun PhotoViewer(
     photos: List<GalleryPhoto>,
     opened: Uri?,
     onPage: (GalleryPhoto) -> Unit,
     onBack: () -> Unit,
     onManage: (GalleryPhoto) -> Unit,
     onEdit: (GalleryPhoto) -> Unit,
+    favorites:Set<String> = emptySet(),
+    onFavorite: ((GalleryPhoto)->Unit)? = null,
+    manageAllowed:Boolean = true,
 ) {
     val context = LocalContext.current
     val state = rememberPagerState(initialPage = photos.indexOfFirst { it.uri == opened }.coerceAtLeast(0)) { photos.size }
@@ -258,6 +280,7 @@ private fun PhotoViewer(
                     Text(current.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${state.settledPage + 1}/${photos.size}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                 }
+                if(onFavorite!=null) IconButton(onClick={onFavorite(current)}) { Icon(if(current.uri.toString() in favorites) Icons.Filled.Star else Icons.Filled.StarBorder,"收藏图片",tint=Color.White) }
                 IconButton(onClick = { onEdit(current) }) { Icon(Icons.Filled.Edit, "编辑图片", tint = Color.White) }
                 IconButton(onClick = { details = true }) { Icon(Icons.Filled.Info, "图片信息", tint = Color.White) }
                 IconButton(onClick = {
@@ -265,7 +288,7 @@ private fun PhotoViewer(
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     runCatching { context.startActivity(Intent.createChooser(share, "分享图片")) }
                 }) { Icon(Icons.Filled.Share, "分享图片", tint = Color.White) }
-                IconButton(onClick = { onManage(current) }) { Icon(Icons.Filled.MoreVert, "图片管理", tint = Color.White) }
+                if(manageAllowed) IconButton(onClick = { onManage(current) }) { Icon(Icons.Filled.MoreVert, "图片管理", tint = Color.White) }
             }
         }
     }
@@ -275,6 +298,7 @@ private fun PhotoViewer(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("文件名：${current.name}")
                 Text("相册：${current.album}")
+                androidx.compose.foundation.text.selection.SelectionContainer { Text("路径："+(current.absolutePath ?: current.uri.toString())) }
                 Text("分辨率：${current.width} × ${current.height}")
                 Text("大小：${String.format(Locale.CHINA, "%.2f", current.size / 1048576.0)} MB")
                 Text("修改时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(current.dateModified * 1000))}")

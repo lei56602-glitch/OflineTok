@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,13 +66,17 @@ fun VideoGrid(
                 }
             }
     }
+    val batchRemoved = LocalBatchVideoRemoved.current
+    val batchRefresh = LocalBatchVideoRefresh.current
+    BatchMediaPanel(videos.filterNot { it.externalReadOnly }.map { BatchMedia(it.uri,it.fileName,"video/"+it.fileName.substringAfterLast('.',"mp4").lowercase()) },
+        onRemoved = { uri -> videos.firstOrNull { it.uri == uri }?.let(batchRemoved) }, onRefresh = batchRefresh, modifier = modifier.fillMaxSize()) { selected, toggle, gridModifier ->
     LazyVerticalGrid(
         state = state,
         columns = GridCells.Fixed(3),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
         contentPadding = contentPadding,
-        modifier = modifier.fillMaxSize(),
+        modifier = gridModifier.fillMaxWidth(),
     ) {
         items(videos.size, key = { videos[it].id }) { index ->
             val video = videos[index]
@@ -80,9 +85,10 @@ fun VideoGrid(
                 Modifier
                     .aspectRatio(9f / 16f)
                     .background(Color(0xFF1A1A1A))
-                    .combinedClickable(onClick = { onOpen(index) }, onLongClick = { manage(video) }),
+                    .combinedClickable(onClick = { if(selected != null) { if(!video.externalReadOnly) toggle(video.uri) } else onOpen(index) }, onLongClick = { if(selected != null) { if(!video.externalReadOnly) toggle(video.uri) } else manage(video) }),
             ) {
                 FastVideoThumbnail(video, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                if(selected != null && !video.externalReadOnly) Checkbox(checked = video.uri in selected, onCheckedChange = { toggle(video.uri) }, modifier = Modifier.align(Alignment.TopStart))
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -110,6 +116,7 @@ fun VideoGrid(
                 }
             }
         }
+    }
     }
 }
 

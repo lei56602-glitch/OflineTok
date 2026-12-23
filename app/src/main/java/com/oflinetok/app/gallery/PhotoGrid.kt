@@ -35,6 +35,9 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.runtime.Composable
+import androidx.compose.material3.Checkbox
+import androidx.compose.ui.Alignment
+import android.net.Uri
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -52,6 +55,8 @@ internal fun PhotoGrid(
     onOpen: (GalleryPhoto) -> Unit,
     onManage: (GalleryPhoto) -> Unit,
     modifier: Modifier = Modifier,
+    selected: Set<Uri>? = null,
+    onToggle: (Uri)->Unit = {},
 ) {
     val state = rememberLazyGridState()
     LazyVerticalGrid(
@@ -74,13 +79,14 @@ internal fun PhotoGrid(
                     .build()
             }
             Box(Modifier.aspectRatio(1f).background(Color(0xFF202020))
-                .combinedClickable(onClick = { onOpen(value) }, onLongClick = { onManage(value) })) {
+                .combinedClickable(onClick = { if(selected!=null) onToggle(value.uri) else onOpen(value) }, onLongClick = { if(selected!=null) onToggle(value.uri) else onManage(value) })) {
                 AsyncImage(
                     model = request, contentDescription = value.name,
                     contentScale = ContentScale.Crop,
                     error = rememberVectorPainter(Icons.Filled.Image),
                     modifier = Modifier.fillMaxSize(),
                 )
+                if(selected!=null) Checkbox(checked = value.uri in selected, onCheckedChange = { onToggle(value.uri) }, modifier = Modifier.align(Alignment.TopStart))
             }
         }
     }
