@@ -37,15 +37,16 @@ private fun clock(ms:Long):String{
  * Seek once on release instead of issuing a network request for every pixel.
  */
 @Composable
-internal fun MediaSeekControl(position:Long,duration:Long,onSeek:(Long)->Unit,modifier:Modifier=Modifier,overlay:Boolean=false){
+internal fun MediaSeekControl(position:Long,duration:Long,onSeek:(Long)->Unit,modifier:Modifier=Modifier,overlay:Boolean=false,onScrubbingChanged:(Boolean)->Unit={}){
     val enabled=duration>0L
     val latestDuration by rememberUpdatedState(duration.coerceAtLeast(0L))
     val latestSeek by rememberUpdatedState(onSeek)
+    val latestScrubbing by rememberUpdatedState(onScrubbingChanged)
     var dragging by remember{mutableStateOf(false)}
     var preview by remember{mutableFloatStateOf(0f)}
     val fraction=if(dragging)preview else if(enabled)(position.toDouble()/duration).toFloat().coerceIn(0f,1f)else 0f
-    val thumbRadius by animateDpAsState(if(dragging)7.dp else 4.dp,tween(130),label="seekThumb")
-    val lineHeight by animateDpAsState(if(dragging)5.dp else 3.dp,tween(130),label="seekTrack")
+    val thumbRadius by animateDpAsState(if(dragging)6.dp else 3.dp,tween(130),label="seekThumb")
+    val lineHeight by animateDpAsState(if(dragging)4.dp else 2.dp,tween(130),label="seekTrack")
     val displayed=if(dragging)(latestDuration*preview).toLong()else position.coerceIn(0L,duration.coerceAtLeast(0L))
     Column(modifier.fillMaxWidth().then(if(overlay)Modifier.background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.72f))))else Modifier).padding(horizontal=14.dp,vertical=3.dp)){
         Row(Modifier.fillMaxWidth().padding(horizontal=7.dp),verticalAlignment=Alignment.CenterVertically){
@@ -65,7 +66,7 @@ internal fun MediaSeekControl(position:Long,duration:Long,onSeek:(Long)->Unit,mo
                     val down=awaitFirstDown(requireUnconsumed=false)
                     val inset=8.dp.toPx()
                     fun at(x:Float)=((x-inset)/(size.width-2*inset).coerceAtLeast(1f)).coerceIn(0f,1f)
-                    dragging=true;preview=at(down.position.x);down.consume()
+                    dragging=true;latestScrubbing(true);preview=at(down.position.x);down.consume()
                     try{
                         while(true){
                             val event=awaitPointerEvent()
@@ -76,14 +77,14 @@ internal fun MediaSeekControl(position:Long,duration:Long,onSeek:(Long)->Unit,mo
                                 break
                             }
                         }
-                    }finally{dragging=false}
+                    }finally{dragging=false;latestScrubbing(false)}
                 }
             }){
             val start=8.dp.toPx()
             val end=(size.width-start).coerceAtLeast(start)
             val y=size.height/2
             val x=start+(end-start)*fraction
-            drawLine(Color.White.copy(alpha=.28f),Offset(start,y),Offset(end,y),strokeWidth=lineHeight.toPx(),cap=StrokeCap.Round)
+            drawLine(Color.White.copy(alpha=.22f),Offset(start,y),Offset(end,y),strokeWidth=lineHeight.toPx(),cap=StrokeCap.Round)
             if(fraction>0f)drawLine(Brush.horizontalGradient(listOf(Color(0xFF53B6FA),MediaAccent),startX=start,endX=end.coerceAtLeast(start+1f)),Offset(start,y),Offset(x,y),strokeWidth=lineHeight.toPx(),cap=StrokeCap.Round)
             if(dragging)drawCircle(MediaAccent.copy(alpha=.20f),radius=12.dp.toPx(),center=Offset(x,y))
             if(enabled)drawCircle(Color.White,radius=thumbRadius.toPx(),center=Offset(x,y))

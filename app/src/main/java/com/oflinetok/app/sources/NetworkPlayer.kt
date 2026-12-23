@@ -29,6 +29,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -72,11 +75,26 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
     var guide by remember{mutableStateOf(false)}
     var programme by remember{mutableStateOf<List<String>?>(null)}
     LaunchedEffect(guide,current?.key){if(guide){programme=null;val row=current;programme=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){runCatching{if(row==null)emptyList()else SourceCatalog.programmeGuide(row.epg,row.item.channelId,row.item.title)}.getOrDefault(emptyList())}}}
-    var landscape by remember{mutableStateOf(false)}
+    val landscape=LocalConfiguration.current.orientation==Configuration.ORIENTATION_LANDSCAPE
+    var forcedLandscape by remember{mutableStateOf(false)}
+    var controlsVisible by remember{mutableStateOf(false)}
+    var interaction by remember{mutableIntStateOf(0)}
+    var holdControls by remember{mutableStateOf(false)}
     val activity=remember(context){generateSequence(context){(it as? ContextWrapper)?.baseContext?.takeUnless{c->c===it}}.filterIsInstance<Activity>().firstOrNull()}
-    fun rotate(enabled:Boolean){activity?.requestedOrientation=if(enabled)ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;landscape=enabled}
-    DisposableEffect(activity){onDispose{if(landscape)activity?.requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_PORTRAIT}}
-    fun back(){if(landscape)rotate(false)else onBack()}
+    val previousOrientation=remember(activity){activity?.requestedOrientation?:ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
+    fun rotate(enabled:Boolean){
+        activity?.requestedOrientation=if(enabled)ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else previousOrientation
+        forcedLandscape=enabled
+        interaction++
+    }
+    DisposableEffect(activity){onDispose{activity?.requestedOrientation=previousOrientation}}
+    LaunchedEffect(controlsVisible,interaction,holdControls,showEpisodes,showLines,guide){
+        if(controlsVisible&&!holdControls&&!showEpisodes&&!showLines&&!guide){delay(3500);controlsVisible=false}
+    }
+    LaunchedEffect(pager.settledPage){controlsVisible=false;holdControls=false}
+    fun back(){
+        when{showEpisodes->showEpisodes=false; forcedLandscape->rotate(false);else->onBack()}
+    }
     BackHandler{back()}
     LaunchedEffect(current?.key,pager.settledPage){
         if(episodeMode&&current!=null)history.edit().putInt(current.key+":episode",pager.settledPage).apply()
@@ -93,7 +111,9 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
                             if(episodeMode&&pager.settledPage<count-1)scope.launch{pager.animateScrollToPage(pager.settledPage+1)}
                         },onRetryLine={
                             if(line+1<ep.lines.size)line++ else showLines=true
-                        },onToggleLandscape={rotate(!landscape)},landscape=landscape)
+                        },onToggleLandscape={rotate(!forcedLandscape)},landscape=forcedLandscape,
+                        controlsVisible=controlsVisible,onToggleControls={controlsVisible=!controlsVisible;interaction++},
+                        onInteraction={interaction++},onHoldControls={holdControls=it;interaction++})
                     }
                 }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
                     if(row.item.cover.isNotBlank())coil.compose.AsyncImage(row.item.cover,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
@@ -101,17 +121,31 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().align(Alignment.TopCenter).statusBarsPadding().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+        AnimatedVisibility(visible=controlsVisible,modifier=Modifier.align(Alignment.TopCenter),enter=fadeIn(),exit=fadeOut()){
+        Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.7f),Color.Transparent))).statusBarsPadding().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={back()}){Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回",tint=Color.White)}
-            Column(Modifier.weight(1f).background(Color.Black.copy(alpha=.38f),RoundedCornerShape(12.dp)).padding(6.dp)){
+            Column(Modifier.weight(1f).padding(6.dp)){
                 Text(current?.item?.title.orEmpty(),color=Color.White,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                 if(episodeMode)Text(currentEpisode?.title.orEmpty(),color=Color(0xFFCDD7DF),style=MaterialTheme.typography.labelSmall)
-                if(current?.item?.kind==SourceKind.Live)Text("直播",color=Color(0xFFFF7878),style=MaterialTheme.typography.labelSmall)
+                if(current?.item?.kind==SourceKind.Live)Text("直播",color=MediaMuted,style=MaterialTheme.typography.labelSmall)
             }
-            current?.let{row->IconButton(onClick={onFavorite(row)}){Icon(if(isFavorite(row))Icons.Filled.Star else Icons.Filled.StarBorder,"收藏",tint=if(isFavorite(row))MediaAccent else Color.White)}}
+            current?.let{row->IconButton(onClick={interaction++;onFavorite(row)}){Icon(if(isFavorite(row))Icons.Filled.Star else Icons.Filled.StarBorder,"收藏",tint=if(isFavorite(row))MediaAccent else Color.White)}}
             if((currentEpisode?.lines?.size?:0)>1)IconButton(onClick={showLines=true}){Icon(Icons.Filled.AltRoute,"切换线路",tint=Color.White)}
             if(current?.item?.kind==SourceKind.Live&&!current.epg.isBlank())IconButton(onClick={guide=true}){Icon(Icons.Filled.DateRange,"节目单",tint=Color.White)}
             if(episodeMode)IconButton(onClick={showEpisodes=true}){Icon(Icons.Filled.List,"选集",tint=Color.White)}
+        }
+        }
+        if(showEpisodes&&landscape){
+            Surface(Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max=360.dp).width(320.dp),
+                color=MediaSurface.copy(alpha=.97f),shape=RoundedCornerShape(topStart=24.dp,bottomStart=24.dp)){
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()){
+                    Row(Modifier.fillMaxWidth().padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text("选集 · 全 $count 集",modifier=Modifier.weight(1f),color=Color.White,style=MaterialTheme.typography.titleMedium)
+                        IconButton(onClick={showEpisodes=false}){Icon(Icons.Filled.Close,"关闭",tint=Color.White)}
+                    }
+                    EpisodeSelector(count,pager.settledPage,Modifier.weight(1f),onSelect={index->showEpisodes=false;scope.launch{pager.scrollToPage(index)}})
+                }
+            }
         }
     }
     if(guide)AlertDialog(onDismissRequest={guide=false},title={Text("电视节目单")},text={
@@ -122,28 +156,11 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
             items(list.size){index->Text(list[index],modifier=Modifier.padding(vertical=8.dp))}
         }
     },confirmButton={TextButton(onClick={guide=false}){Text("关闭")}})
-    if(showEpisodes){
+    if(showEpisodes&&!landscape){
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
-        var group by remember{mutableIntStateOf(pager.settledPage/20)}
         ModalBottomSheet(onDismissRequest={showEpisodes=false},sheetState=sheet,containerColor=MediaSurface){
-            Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
-                Text("选集",color=Color.White,style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f));Text("全 $count 集",color=MediaMuted)
-            }
-            androidx.compose.foundation.lazy.LazyRow(contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                items((count+19)/20){n->
-                    FilterChip(selected=group==n,onClick={group=n},label={Text("${n*20+1}–${minOf(n*20+20,count)}集")})
-                }
-            }
-            LazyVerticalGrid(columns=GridCells.Fixed(5),modifier=Modifier.fillMaxWidth().heightIn(max=300.dp),contentPadding=PaddingValues(12.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                items((group*20 until minOf(group*20+20,count)).toList()){index->
-                    val selected=index==pager.settledPage
-                    FilledTonalButton(onClick={showEpisodes=false;scope.launch{pager.scrollToPage(index)}},contentPadding=PaddingValues(4.dp),
-                        colors=ButtonDefaults.filledTonalButtonColors(containerColor=if(selected)MediaAccent else MediaBackground,contentColor=if(selected)Color(0xFF10232B)else Color.White)){
-                        Text((index+1).toString())
-                    }
-                }
-            }
+            Text("选集 · 全 $count 集",color=Color.White,style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(horizontal=20.dp))
+            EpisodeSelector(count,pager.settledPage,Modifier.heightIn(max=360.dp),onSelect={index->showEpisodes=false;scope.launch{pager.scrollToPage(index)}})
             Spacer(Modifier.navigationBarsPadding().height(8.dp))
         }
     }
@@ -153,8 +170,31 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
 }
 
 @Composable
+private fun EpisodeSelector(count:Int,selectedPage:Int,modifier:Modifier=Modifier,onSelect:(Int)->Unit){
+    var group by remember(selectedPage){mutableIntStateOf(selectedPage/20)}
+    Column(modifier.fillMaxWidth()){
+        androidx.compose.foundation.lazy.LazyRow(contentPadding=PaddingValues(12.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            items((count+19)/20){n->
+                FilterChip(selected=group==n,onClick={group=n},label={Text("${n*20+1}–${minOf(n*20+20,count)}集")})
+            }
+        }
+        LazyVerticalGrid(columns=GridCells.Adaptive(54.dp),modifier=Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(12.dp),
+            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            items((group*20 until minOf(group*20+20,count)).toList()){index->
+                val selected=index==selectedPage
+                FilledTonalButton(onClick={onSelect(index)},contentPadding=PaddingValues(4.dp),
+                    colors=ButtonDefaults.filledTonalButtonColors(containerColor=if(selected)MediaAccent else MediaBackground,contentColor=if(selected)Color(0xFF10232B)else Color.White)){
+                    Text((index+1).toString())
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,history:android.content.SharedPreferences,modifier:Modifier,
-    onEnd:()->Unit,onRetryLine:()->Unit,onToggleLandscape:()->Unit,landscape:Boolean){
+    onEnd:()->Unit,onRetryLine:()->Unit,onToggleLandscape:()->Unit,landscape:Boolean,
+    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit){
     val context=LocalContext.current
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
@@ -162,10 +202,14 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     var playing by remember(line.url){mutableStateOf(true)}
     var failed by remember(line.url,compat){mutableStateOf(false)}
     var ready by remember(line.url,compat){mutableStateOf(false)}
-    var visible by remember{mutableStateOf(true)}
+    val toggleControls by rememberUpdatedState(onToggleControls)
+    val interactionCallback by rememberUpdatedState(onInteraction)
+    val holdCallback by rememberUpdatedState(onHoldControls)
     var speed by remember{mutableFloatStateOf(1f)}
     var aspect by remember{mutableStateOf("原始比例")}
     var settings by remember{mutableStateOf(false)}
+    LaunchedEffect(settings){holdCallback(settings)}
+    DisposableEffect(Unit){onDispose{holdCallback(false)}}
     var position by remember(line.url){mutableLongStateOf(0L)}
     var duration by remember(line.url){mutableLongStateOf(0L)}
     val resume=if(live)0L else history.getLong(resumeKey,0L)
@@ -205,24 +249,24 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
         if(exo!=null)AndroidView(factory={ctx->PlayerView(ctx).apply{useController=false;isClickable=false;player=exo}},update={it.player=exo;it.resizeMode=when(aspect){"铺满"->AspectRatioFrameLayout.RESIZE_MODE_FILL;"裁剪填充"->AspectRatioFrameLayout.RESIZE_MODE_ZOOM;else->AspectRatioFrameLayout.RESIZE_MODE_FIT}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
         if(vlc!=null)VlcSurface(vlc,Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().pointerInput(line.url){detectTapGestures(onTap={visible=!visible},onDoubleTap={playing=!playing})}
+        Box(Modifier.fillMaxSize().pointerInput(line.url){detectTapGestures(onTap={toggleControls()},onDoubleTap={playing=!playing;interactionCallback()})}
             .pointerInput(timeline,live){
                 if(live||timeline==null)return@pointerInput
                 var start=0L;var delta=0f
                 detectHorizontalDragGestures(onDragStart={start=timeline.currentPosition;delta=0f},onHorizontalDrag={change,amount->change.consume();delta+=amount;position=(start+delta/size.width*120000).toLong().coerceIn(0L,duration.coerceAtLeast(0L))},onDragEnd={timeline.seekTo(position)})
             })
         if(!ready&&!failed)CircularProgressIndicator(color=MediaAccent)
-        if(!playing&&!failed)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
+        if(!playing&&!failed&&controlsVisible)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
             Text("当前线路无法播放",color=Color.White)
             Button(onClick=onRetryLine){Text("切换线路")}
         }
-        AnimatedVisibility(visible=visible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
-            Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha=.65f)).navigationBarsPadding().padding(8.dp)){
-                if(!live&&duration>0)MediaSeekControl(position,duration,{target->position=target;timeline?.seekTo(target)})
+        AnimatedVisibility(visible=controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
+            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.78f)))).navigationBarsPadding().padding(horizontal=12.dp,vertical=4.dp)){
+                if(!live&&duration>0)MediaSeekControl(position,duration,{target->position=target;timeline?.seekTo(target);interactionCallback()},onScrubbingChanged={holdCallback(it)})
                 Row(verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick={playing=!playing}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"播放暂停",tint=Color.White)}
-                    Text(if(live)"直播"else"",color=Color.White,modifier=Modifier.weight(1f))
+                    IconButton(onClick={playing=!playing;interactionCallback()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"播放暂停",tint=Color.White)}
+                    Spacer(Modifier.weight(1f))
                     Box{
                         IconButton(onClick={settings=true}){Icon(Icons.Filled.Settings,"播放设置",tint=Color.White)}
                         DropdownMenu(expanded=settings,onDismissRequest={settings=false}){

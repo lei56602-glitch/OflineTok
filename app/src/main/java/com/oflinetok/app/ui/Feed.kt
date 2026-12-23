@@ -707,7 +707,7 @@ private fun VideoPage(
         Column(
             Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 14.dp, end = 88.dp, bottom = 22.dp),
+                .padding(start = 14.dp, end = 88.dp, bottom = 64.dp),
         ) {
             item.folder?.let {
                 Text("@$it", style = overlayText.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp))
@@ -750,7 +750,7 @@ private fun VideoPage(
         Column(
             Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 8.dp, bottom = 28.dp),
+                .padding(end = 8.dp, bottom = 64.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
@@ -811,16 +811,16 @@ private fun VideoPage(
             Text(text, style = overlayText.copy(fontSize = 20.sp),
                 modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(8.dp)).padding(12.dp))
         }
-        // The exit control must remain available in immersive landscape, independently of other chrome.
-        if ((landscape && (timeline != null || playError)) ||
-            (controlsVisible && timeline != null && (videoAspect > 1.05f || (compatible != null && videoAspect <= 0f)))) {
+        // Keep clean playback free of permanent overlay controls; Back remains available.
+        if (controlsVisible && ((landscape && (timeline != null || playError)) ||
+            (timeline != null && (videoAspect > 1.05f || (compatible != null && videoAspect <= 0f))))) {
                 val buttonOffset = if (landscape) 0.dp else
                     ((screenHeight + screenWidth / videoAspect.coerceAtLeast(1.0f)) / 2 - 4.dp)
                         .coerceIn(0.dp, (screenHeight - 48.dp).coerceAtLeast(0.dp))
                 IconButton(
                     onClick = onToggleLandscape,
                     modifier = if (landscape) Modifier.align(Alignment.BottomEnd)
-                        .padding(end = 12.dp, bottom = 28.dp)
+                        .padding(end = 12.dp, bottom = 60.dp)
                         .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
                         else Modifier.align(Alignment.TopCenter).offset(y = buttonOffset),
                 ) {

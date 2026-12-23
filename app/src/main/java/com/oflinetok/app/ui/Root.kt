@@ -191,30 +191,30 @@ fun OflineTokRoot(
     var photoViewerOpen by remember { mutableStateOf(false) }
     var sourceViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
-    var landscape by remember { mutableStateOf(false) }
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    var forcedLandscape by remember { mutableStateOf(false) }
     val activity = remember(context) {
         generateSequence(context) { current ->
             (current as? ContextWrapper)?.baseContext?.takeUnless { it === current }
         }.filterIsInstance<Activity>().firstOrNull()
     }
-    // Set an explicit portrait orientation on exit, even when system auto-rotate is locked.
-    // Do not rely on restoring SCREEN_ORIENTATION_UNSPECIFIED or on disposal timing.
+    val previousOrientation = remember(activity) { activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
     fun setLandscapeMode(enabled: Boolean) {
         activity?.requestedOrientation = if (enabled) {
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            previousOrientation
         }
-        landscape = enabled
+        forcedLandscape = enabled
         controlsHidden = enabled
     }
     LaunchedEffect(tab, openedFeed) {
-        if (landscape) setLandscapeMode(false)
-        controlsHidden = false
+        if (forcedLandscape) setLandscapeMode(false)
+        controlsHidden = openedFeed != null
         if (tab != Tab.Photos) photoViewerOpen = false
         if (tab != Tab.Search) sourceViewerOpen = false
     }
-    val immersive = controlsHidden || landscape || (tab == Tab.Photos && photoViewerOpen) || (tab == Tab.Search && sourceViewerOpen)
+    val immersive = controlsHidden || forcedLandscape || (tab == Tab.Photos && photoViewerOpen) || (tab == Tab.Search && sourceViewerOpen)
     DisposableEffect(activity, immersive) {
         val controller = activity?.let { WindowCompat.getInsetsController(it.window, it.window.decorView) }
         if (immersive) {
@@ -223,24 +223,24 @@ fun OflineTokRoot(
         }
         onDispose { if (immersive) controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    val toggleLandscape: () -> Unit = { setLandscapeMode(!landscape) }
+    val toggleLandscape: () -> Unit = { setLandscapeMode(!forcedLandscape) }
     val closePlayback: () -> Unit = {
-        if (landscape) setLandscapeMode(false)
+        if (forcedLandscape) setLandscapeMode(false)
         vm.closeFeed()
         if (externalRequest != null) onCloseExternal()
     }
-    BackHandler(enabled = landscape || controlsHidden || openedFeed != null || tab != Tab.Home || externalRequest != null) {
+    BackHandler(enabled = forcedLandscape || controlsHidden || openedFeed != null || tab != Tab.Home || externalRequest != null) {
         when {
-            landscape -> setLandscapeMode(false)
-            controlsHidden -> controlsHidden = false
+            forcedLandscape -> setLandscapeMode(false)
             openedFeed != null || externalRequest != null -> closePlayback()
+            controlsHidden -> controlsHidden = false
             else -> tab = Tab.Home
         }
     }
 
     CompositionLocalProvider(LocalVaultImport provides { source ->
         if (externalRequest == null) {
-            if(landscape) setLandscapeMode(false)
+            if(forcedLandscape) setLandscapeMode(false)
             vm.closeFeed();vaultSource=source;vaultOpen=true
         }
     }) {
