@@ -22,6 +22,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -60,6 +61,10 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     var albumId by remember { mutableStateOf<String?>(null) }
     var opened by remember { mutableStateOf<Uri?>(null) }
     var manage by remember { mutableStateOf<GalleryPhoto?>(null) }
+    var editing by remember { mutableStateOf<GalleryPhoto?>(null) }
+    var query by remember { mutableStateOf("") }
+    var sort by remember { mutableStateOf("最新") }
+    var sortOpen by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permitted = hasPhotoPermission(context)
@@ -94,13 +99,21 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
         loading = false
     }
 
-    val viewerOpen = opened != null
+    val viewerOpen = opened != null || editing != null
     val viewerCallback by rememberUpdatedState(onViewerOpen)
     LaunchedEffect(viewerOpen) { viewerCallback(viewerOpen) }
     DisposableEffect(Unit) { onDispose { viewerCallback(false) } }
 
     val albums = remember(photos) { photos.groupBy { it.albumId }.entries.sortedByDescending { it.value.size } }
-    val shown = remember(photos, albumId) { if (albumId == null) photos else photos.filter { it.albumId == albumId } }
+    val shown = remember(photos, albumId, query, sort) {
+        val filtered = photos.filter { (albumId == null || it.albumId == albumId) && it.name.contains(query.trim(), true) }
+        when (sort) {
+            "名称" -> filtered.sortedBy { it.name.lowercase() }
+            "大小" -> filtered.sortedByDescending { it.size }
+            "最早" -> filtered.sortedBy { it.dateAdded }
+            else -> filtered.sortedByDescending { it.dateAdded }
+        }
+    }
     BackHandler(enabled = viewerOpen || albumId != null) {
         if (viewerOpen) opened = null else albumId = null
     }
@@ -115,14 +128,27 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
             }) { Text("打开应用设置") }
         }
+    } else if (editing != null) {
+        PhotoEditor(editing!!, onBack = { editing = null }, onSaved = { revision++; editing = null })
     } else if (viewerOpen && shown.isNotEmpty()) {
-        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manage = it })
+        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manage = it }, onEdit = { editing = it })
     } else {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("图片（${photos.size}）", style = MaterialTheme.typography.titleLarge)
                 IconButton(onClick = { revision++ }) { Icon(Icons.Filled.Refresh, "刷新图片") }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("搜索图片名称") }, modifier = Modifier.weight(1f))
+                Box {
+                    TextButton(onClick = { sortOpen = true }) { Text(sort) }
+                    DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
+                        listOf("最新", "最早", "名称", "大小").forEach { option ->
+                            DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; sortOpen = false })
+                        }
+                    }
+                }
             }
             if (partial) TextButton(onClick = { launcher.launch(photoPermissions) }) {
                 Text("目前仅授权部分图片，点击选择更多")
@@ -171,6 +197,7 @@ private fun PhotoViewer(
     onPage: (GalleryPhoto) -> Unit,
     onBack: () -> Unit,
     onManage: (GalleryPhoto) -> Unit,
+    onEdit: (GalleryPhoto) -> Unit,
 ) {
     val context = LocalContext.current
     val state = rememberPagerState(initialPage = photos.indexOfFirst { it.uri == opened }.coerceAtLeast(0)) { photos.size }
@@ -231,6 +258,7 @@ private fun PhotoViewer(
                     Text(current.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${state.settledPage + 1}/${photos.size}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
                 }
+                IconButton(onClick = { onEdit(current) }) { Icon(Icons.Filled.Edit, "编辑图片", tint = Color.White) }
                 IconButton(onClick = { details = true }) { Icon(Icons.Filled.Info, "图片信息", tint = Color.White) }
                 IconButton(onClick = {
                     val share = Intent(Intent.ACTION_SEND).setType(current.mimeType).putExtra(Intent.EXTRA_STREAM, current.uri)

@@ -22,6 +22,9 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import com.oflinetok.app.gallery.GalleryScreen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
@@ -274,7 +277,23 @@ fun OflineTokRoot(
 
 @Composable
 private fun AllVideosScreen(vm: AppViewModel) {
-    val videos by vm.visibleVideos.collectAsStateWithLifecycle()
+    val allVideos by vm.visibleVideos.collectAsStateWithLifecycle()
+    var query by rememberSaveable { mutableStateOf("") }
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    var sort by rememberSaveable { mutableStateOf("最新") }
+    var menu by remember { mutableStateOf(false) }
+    var folderMenu by remember { mutableStateOf(false) }
+    val folders = remember(allVideos) { allVideos.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }.distinct().sorted() }
+    val videos = remember(allVideos, query, folder, sort) {
+        val found = allVideos.filter { (folder == null || it.path == folder) && it.fileName.contains(query.trim(), true) }
+        when (sort) {
+            "名称" -> found.sortedBy { it.fileName.lowercase() }
+            "大小" -> found.sortedByDescending { it.size }
+            "时长" -> found.sortedByDescending { it.durationMs }
+            "最早" -> found.sortedBy { it.dateAdded }
+            else -> found.sortedByDescending { it.dateAdded }
+        }
+    }
     val meta by vm.meta.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
@@ -287,6 +306,26 @@ private fun AllVideosScreen(vm: AppViewModel) {
             Text("全部视频（${videos.size}）", style = MaterialTheme.typography.titleLarge)
             IconButton(onClick = { vm.load(forceScan = true) }, enabled = !loading && !scanning) {
                 Icon(Icons.Filled.Refresh, "重新扫描")
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("搜索视频名称") }, modifier = Modifier.weight(1f))
+            Box {
+                TextButton(onClick = { menu = true }) { Text(sort) }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    listOf("最新", "最早", "名称", "大小", "时长").forEach { option ->
+                        DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; menu = false })
+                    }
+                }
+            }
+            Box {
+                TextButton(onClick = { folderMenu = true }) { Text(if (folder == null) "文件夹" else "已筛选") }
+                DropdownMenu(expanded = folderMenu, onDismissRequest = { folderMenu = false }) {
+                    DropdownMenuItem(text = { Text("全部文件夹") }, onClick = { folder = null; folderMenu = false })
+                    folders.forEach { option ->
+                        DropdownMenuItem(text = { Text(option) }, onClick = { folder = option; folderMenu = false })
+                    }
+                }
             }
         }
         if (videos.isEmpty()) {
