@@ -1,6 +1,12 @@
 package com.oflinetok.app.ui
 
 import android.view.ViewGroup
+import android.view.View
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlin.math.abs
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -178,6 +184,7 @@ fun HomeFeed(
                 onToggleControls = onToggleControls, onToggleLandscape = onToggleLandscape,
                 onPageSettled = { page, count ->
                     vm.mainFeedPage = page
+                    vm.mainFeed.getOrNull(page)?.let(vm::rememberHomeVideo)
                     vm.extendMainFeed(page, count)
                 },
                 topBar = topBar,
@@ -329,7 +336,11 @@ private fun VideoFeed(
     val player = remember {
         ExoPlayer.Builder(context).build().apply { repeatMode = Player.REPEAT_MODE_ONE }
     }
-    DisposableEffect(player) { onDispose { player.release() } }
+    var loadedVideo by remember { mutableStateOf<VideoItem?>(null) }
+    DisposableEffect(player) { onDispose {
+        loadedVideo?.let { video -> runCatching { vm.savePlaybackPosition(video, player.currentPosition, player.duration) } }
+        player.release()
+    } }
 
     // Pages are tracked so a newly settled page never inherits the previous page's state.
     var loadedPage by remember { mutableIntStateOf(-1) }
@@ -363,6 +374,9 @@ private fun VideoFeed(
     val settledPage = pagerState.settledPage
     val current = shown.getOrNull(settledPage)
     var userPaused by remember { mutableStateOf(false) }
+    val settings = remember { context.getSharedPreferences("player_settings", android.content.Context.MODE_PRIVATE) }
+    var speed by remember { mutableFloatStateOf(settings.getFloat("speed", 1f)) }
+    var aspectMode by remember { mutableStateOf(settings.getString("aspect", "原始比例") ?: "原始比例") }
     var tagEditorFor by remember { mutableStateOf<VideoItem?>(null) }
 
     LaunchedEffect(pagerState) {
@@ -370,6 +384,8 @@ private fun VideoFeed(
     }
 
     LaunchedEffect(settledPage, current?.id) {
+        loadedVideo?.let { video -> vm.savePlaybackPosition(video, player.currentPosition, player.duration) }
+        loadedVideo = null
         userPaused = false
         loadedPage = settledPage
         renderedPage = -1
@@ -383,7 +399,8 @@ private fun VideoFeed(
                 player.stop()
                 compatPage = settledPage
             } else {
-                player.setMediaItem(MediaItem.fromUri(current.uri))
+                loadedVideo = current
+                player.setMediaItem(MediaItem.fromUri(current.uri), vm.resumePosition(current))
                 player.prepare()
             }
         } else {
@@ -393,10 +410,15 @@ private fun VideoFeed(
 
     val useCompat = current != null && compatPage == settledPage && loadedPage == settledPage
     val compatible = remember(useCompat, current?.id, current?.uri) {
-        if (useCompat && current != null) runCatching { VlcPlayback(context, current.uri) }.getOrNull() else null
+        if (useCompat && current != null) runCatching { VlcPlayback(context, current.uri).apply { resumeFrom(vm.resumePosition(current)) } }.getOrNull() else null
     }
     DisposableEffect(compatible) {
-        onDispose { compatible?.release() }
+        onDispose {
+            if (compatible != null && current != null) {
+                runCatching { vm.savePlaybackPosition(current, compatible.currentPosition, compatible.duration) }
+                compatible.release()
+            }
+        }
     }
     LaunchedEffect(useCompat, compatible) {
         if (useCompat) {
@@ -410,6 +432,12 @@ private fun VideoFeed(
             )
         }
     }
+    LaunchedEffect(speed, aspectMode, compatible) {
+        player.setPlaybackSpeed(speed)
+        compatible?.setPlaybackRate(speed)
+        compatible?.setDisplayMode(aspectMode)
+        settings.edit().putFloat("speed", speed).putString("aspect", aspectMode).apply()
+    }
     val exoTimeline = remember(player) { ExoTimeline(player) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
@@ -417,6 +445,18 @@ private fun VideoFeed(
         val playing = active && resumed && !userPaused && tagEditorFor == null
         player.playWhenReady = playing && !useCompat
         compatible?.setPlaying(playing && !compatFailed)
+    }
+
+    LaunchedEffect(current?.id, active, resumed, useCompat, compatible) {
+        if (current != null && active && resumed) {
+            vm.markPlayed(current)
+            val timeline = if (useCompat) compatible else exoTimeline
+            while (timeline != null) {
+                delay(2000)
+                if (useCompat || loadedVideo?.id == current.id)
+                    vm.savePlaybackPosition(current, timeline.currentPosition, timeline.duration)
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -438,6 +478,8 @@ private fun VideoFeed(
                 playError = isCurrent && if (useCompat) compatFailed else errorPage == page,
                 paused = isCurrent && userPaused,
                 onTogglePause = { userPaused = !userPaused },
+                speed = speed, onSpeed = { speed = it },
+                aspectMode = aspectMode, onAspectMode = { aspectMode = it },
                 onLike = { vm.toggleLike(item.id) },
                 controlsVisible = controlsVisible,
                 landscape = landscape,
@@ -527,6 +569,10 @@ private fun VideoPage(
     playError: Boolean,
     paused: Boolean,
     onTogglePause: () -> Unit,
+    speed: Float,
+    onSpeed: (Float) -> Unit,
+    aspectMode: String,
+    onAspectMode: (String) -> Unit,
     onLike: () -> Unit,
     controlsVisible: Boolean,
     landscape: Boolean,
@@ -545,6 +591,15 @@ private fun VideoPage(
     val toggleControls by rememberUpdatedState(onToggleControls)
     val togglePause by rememberUpdatedState(onTogglePause)
     var scrubPosition by remember(item.id) { mutableStateOf<Long?>(null) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val controls = remember(context) { ScreenControls(context) }
+    var adjustment by remember { mutableStateOf<String?>(null) }
+    var adjustmentTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(adjustmentTick) { if (adjustment != null) { delay(1000); adjustment = null } }
+    var playbackMenu by remember { mutableStateOf(false) }
+    var surfaceRoot by remember(item.id) { mutableStateOf<View?>(null) }
+    var capturing by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
         val screenHeight = maxHeight
@@ -563,13 +618,17 @@ private fun VideoPage(
                         this.player = player
                     }
                 },
-                update = { it.player = player },
+                update = { it.player = player; surfaceRoot = it; it.resizeMode = when(aspectMode) {
+                    "铺满" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                    "裁剪填充" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                } },
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
-        if (compatible != null) VlcSurface(compatible, Modifier.fillMaxSize())
+        if (compatible != null) VlcSurface(compatible, Modifier.fillMaxSize(), onView = { surfaceRoot = it })
 
         // Thumbnail covers the player until the first frame is drawn, so swipes never flash black.
         if (!firstFrameRendered) {
@@ -588,6 +647,33 @@ private fun VideoPage(
                         onTap = { toggleControls() },
                         onDoubleTap = { togglePause() },
                     )
+                }
+                .pointerInput(item.id, timeline) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val side = when {
+                            down.position.x < size.width * .16f -> -1
+                            down.position.x > size.width * .84f -> 1
+                            else -> 0
+                        }
+                        if (side == 0) return@awaitEachGesture
+                        var claimed = false
+                        val initial = if (side < 0) controls.brightness() else controls.volume()
+                        while (true) {
+                            val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed || (change.isConsumed && !claimed)) break
+                            val delta = change.position - down.position
+                            if (!claimed && abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) > abs(delta.y)) break
+                            if (!claimed && abs(delta.y) > viewConfiguration.touchSlop && abs(delta.y) > abs(delta.x)) claimed = true
+                            if (claimed) {
+                                change.consume()
+                                val value = (initial - delta.y / size.height * 1.6f).coerceIn(0f, 1f)
+                                if (side < 0) controls.setBrightness(value) else controls.setVolume(value)
+                                adjustment = (if (side < 0) "亮度 " else "音量 ") + (value * 100).roundToInt() + "%"
+                                adjustmentTick++
+                            }
+                        }
+                    }
                 }
                 .pointerInput(item.id, timeline) {
                     var startPosition = 0L
@@ -719,6 +805,38 @@ private fun VideoPage(
         }
         if (controlsVisible && timeline != null) {
             SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter))
+            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 56.dp, end = 8.dp)) {
+                IconButton(onClick = { playbackMenu = true }) {
+                    Icon(Icons.Filled.Settings, "播放设置", tint = Color.White)
+                }
+                DropdownMenu(expanded = playbackMenu, onDismissRequest = { playbackMenu = false }) {
+                    Text("播放速度", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
+                    listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f).forEach { rate ->
+                        DropdownMenuItem(text = { Text((if (speed == rate) "✓ " else "") + rate + " 倍") },
+                            onClick = { onSpeed(rate); playbackMenu = false })
+                    }
+                    Text("画面比例", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
+                    listOf("原始比例", "铺满", "裁剪填充").forEach { mode ->
+                        DropdownMenuItem(text = { Text((if (aspectMode == mode) "✓ " else "") + mode) },
+                            onClick = { onAspectMode(mode); playbackMenu = false })
+                    }
+                    DropdownMenuItem(text = { Text("截帧保存图片") }, enabled = !capturing, onClick = {
+                        playbackMenu = false
+                        capturing = true
+                        val root = surfaceRoot
+                        val position = timeline.currentPosition
+                        scope.launch {
+                            val ok = captureVideoFrame(context, root, item, position)
+                            capturing = false
+                            android.widget.Toast.makeText(context, if (ok) "截图已保存到图片相册" else "此视频暂无法截帧", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    })
+                }
+            }
+        }
+        adjustment?.let { text ->
+            Text(text, style = overlayText.copy(fontSize = 20.sp),
+                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(8.dp)).padding(12.dp))
         }
         // The exit control must remain available in immersive landscape, independently of other chrome.
         if ((landscape && (timeline != null || playError)) ||

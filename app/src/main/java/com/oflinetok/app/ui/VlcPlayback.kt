@@ -38,6 +38,9 @@ internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
     private var attached = false
     private var wantedPlaying = false
     private var failed = false
+    private var resumeAt = 0L
+    private var playbackRate = 1f
+    private var displayMode = "原始比例"
 
     init {
         try {
@@ -68,12 +71,32 @@ internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
         if (!released && player.isSeekable) player.setTime(position.coerceIn(0L, duration))
     }
 
+    fun resumeFrom(position: Long) { resumeAt = position.coerceAtLeast(0) }
+    fun setPlaybackRate(rate: Float) {
+        playbackRate = rate
+        if (!released) runCatching { player.setRate(rate) }
+    }
+    fun setDisplayMode(mode: String) {
+        displayMode = mode
+        if (!released && attached) runCatching {
+            player.setVideoScale(when(mode) {
+                "铺满" -> MediaPlayer.ScaleType.SURFACE_FILL
+                "裁剪填充" -> MediaPlayer.ScaleType.SURFACE_FIT_SCREEN
+                else -> MediaPlayer.ScaleType.SURFACE_BEST_FIT
+            })
+        }
+    }
+
     fun observe(onReady: () -> Unit, onFailure: () -> Unit, onAspect: (Float) -> Unit) {
         if (released) return
         player.setEventListener { event ->
             if (released) return@setEventListener
             when (event.type) {
-                MediaPlayer.Event.Vout, MediaPlayer.Event.Playing -> {
+                MediaPlayer.Event.Vout, MediaPlayer.Event.Playing, MediaPlayer.Event.SeekableChanged -> {
+                    if (resumeAt > 0L && player.isSeekable && duration > 0L) {
+                        val target = resumeAt; resumeAt = 0L; seekTo(target)
+                    }
+                    if (event.type == MediaPlayer.Event.Playing) setPlaybackRate(playbackRate)
                     val track = player.currentVideoTrack
                     if (track != null && track.width > 0 && track.height > 0) {
                         val sar = if (track.sarDen > 0 && track.sarNum > 0) track.sarNum.toFloat() / track.sarDen else 1f
@@ -94,6 +117,7 @@ internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
         if (released || attached) return
         player.attachViews(layout, null, true, false)
         attached = true
+        setDisplayMode(displayMode)
         if (wantedPlaying && !failed) player.play()
     }
     fun detach() {
@@ -120,9 +144,9 @@ internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
 }
 
 @Composable
-internal fun VlcSurface(playback: VlcPlayback, modifier: Modifier = Modifier) {
+internal fun VlcSurface(playback: VlcPlayback, modifier: Modifier = Modifier, onView: (android.view.View) -> Unit = {}) {
     AndroidView(
-        factory = { context -> VLCVideoLayout(context).also { playback.attach(it) } },
+        factory = { context -> VLCVideoLayout(context).also { playback.attach(it); onView(it) } },
         onRelease = { playback.detach() },
         modifier = modifier,
     )

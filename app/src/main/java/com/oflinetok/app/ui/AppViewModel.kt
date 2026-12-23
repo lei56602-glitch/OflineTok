@@ -76,6 +76,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val metaStore = MetaStore(app)
     private val saveLock = Mutex()
     private val prefs = app.getSharedPreferences("feed", Context.MODE_PRIVATE)
+    private val history = app.getSharedPreferences("playback_history", Context.MODE_PRIVATE)
+    private var restoreHomeOnce = true
+    private fun historyKey(video: VideoItem) = "${video.uri}|${video.size}"
+    fun resumePosition(video: VideoItem): Long =
+        if (video.externalReadOnly) 0L else history.getLong(historyKey(video), 0L)
+    fun savePlaybackPosition(video: VideoItem, position: Long, duration: Long) {
+        if (video.externalReadOnly || duration <= 0 || position < 0) return
+        val saved = if (position < 1000L || duration - position < 1500L) 0L else position
+        history.edit().putLong(historyKey(video), saved).apply()
+    }
+    fun rememberHomeVideo(video: VideoItem) {
+        history.edit().putLong("home_video", video.id).apply()
+    }
+    fun recentlyPlayed(video: VideoItem): Long = history.getLong("recent:${video.id}", 0L)
+    fun markPlayed(video: VideoItem) {
+        if (!video.externalReadOnly) history.edit().putLong("recent:${video.id}", System.currentTimeMillis()).apply()
+    }
     private val backup = BackupManager(app)
     private val duplicateFinder = DuplicateFinder(app.contentResolver)
     private var exportJob: Job? = null
@@ -349,7 +366,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun reshuffle() {
         mainFeed.clear()
         mainFeed.addAll(feedSource().shuffled())
-        mainFeedPage = 0
+        if (restoreHomeOnce && mainFeed.isNotEmpty()) {
+            val last = history.getLong("home_video", Long.MIN_VALUE)
+            mainFeedPage = mainFeed.indexOfFirst { it.id == last }.coerceAtLeast(0)
+            restoreHomeOnce = false
+        } else mainFeedPage = 0
         feedVersion++
     }
 
