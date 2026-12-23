@@ -30,13 +30,14 @@ internal fun PhotoFileActions(
     photo: GalleryPhoto?,
     onDismiss: () -> Unit,
     onChanged: (GalleryPhoto, String?) -> Unit,
+    initialMode:String="menu",
 ) {
     val context = LocalContext.current
     val shortcut = LocalVaultImport.current
     val scope = rememberCoroutineScope()
     val dismiss by rememberUpdatedState(onDismiss)
     val changed by rememberUpdatedState(onChanged)
-    var mode by remember(photo?.uri) { mutableStateOf("menu") }
+    var mode by remember(photo?.uri,initialMode) { mutableStateOf(initialMode) }
     var input by remember(photo?.uri) { mutableStateOf(photo?.name?.substringBeforeLast('.') ?: "") }
     var pending by remember { mutableStateOf<Pair<PhotoOperation, Boolean>?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -91,7 +92,10 @@ internal fun PhotoFileActions(
                     TextButton(onClick = dismiss) { Text("取消") }
                 },
             )
-            "path" -> AlertDialog(onDismissRequest={mode="menu"},title={Text("图片详细路径")},text={SelectionContainer{Text(photo.absolutePath?:photo.uri.toString())}},
+            "path" -> AlertDialog(onDismissRequest={mode="menu"},title={Text("图片详细路径")},text={Column{
+                Text(photo.name,modifier=Modifier.pointerInput(photo.uri){detectTapGestures(onLongPress={dismiss();shortcut(ImportSource(photo.uri,photo.name,photo.mimeType,size=photo.size,photoCacheKey="gallery-photo-thumb|${photo.uri}|${photo.dateModified}|${photo.size}"))})})
+                SelectionContainer{Text(photo.absolutePath?:photo.uri.toString())}
+            }},
                 confirmButton={TextButton(onClick={
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(ClipData.newPlainText("图片位置",photo.absolutePath?:photo.uri.toString()))
                     mode="menu"

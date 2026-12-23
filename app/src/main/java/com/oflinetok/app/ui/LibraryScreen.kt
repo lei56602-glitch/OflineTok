@@ -3,6 +3,7 @@ package com.oflinetok.app.ui
 import android.content.Context
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -93,6 +94,7 @@ fun LibraryScreen(
     Column(
         Modifier
             .fillMaxSize()
+            .background(MediaBackground)
             .statusBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -128,7 +130,7 @@ fun LibraryScreen(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp),
+                .padding(horizontal=12.dp,vertical=8.dp).background(MediaSurface,RoundedCornerShape(24.dp)).padding(vertical=16.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             Stat(videos.size, "视频")
@@ -175,11 +177,11 @@ fun LibraryScreen(
 
         TabRow(
             selectedTabIndex = tab,
-            containerColor = Color.Black,
+            containerColor = MediaBackground,
             indicator = { positions ->
                 TabRowDefaults.SecondaryIndicator(
                     Modifier.tabIndicatorOffset(positions[tab]),
-                    color = Color.White,
+                    color = MediaAccent,
                 )
             },
         ) {

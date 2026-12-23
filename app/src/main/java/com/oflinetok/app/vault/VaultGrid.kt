@@ -134,9 +134,6 @@ internal fun VaultGrid(tiles:List<VaultTile>,store:VaultStore,secret:ByteArray,c
                 .clip(RoundedCornerShape(12.dp)).border(if(checked)2.dp else 0.dp,if(checked)Color(0xFF65D8FF)else Color.Transparent,RoundedCornerShape(12.dp))
                 .combinedClickable(onClick={onClick(tile)},onLongClick={onLongClick(tile)})){
                 VaultCover(tile,store,secret,cache,Modifier.fillMaxSize())
-                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.72f)))).padding(6.dp)){
-                    Text(tile.name,color=Color.White,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
                 if(!tile.photo)Icon(Icons.Filled.PlayCircle,"视频",tint=Color.White,modifier=Modifier.align(Alignment.TopStart).padding(6.dp).size(21.dp))
                 if(selected!=null)Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(25.dp).background(if(checked)Color(0xFF65D8FF)else Color.Black.copy(alpha=.4f),CircleShape)
                     .border(1.dp,Color.White,CircleShape),contentAlignment=Alignment.Center){

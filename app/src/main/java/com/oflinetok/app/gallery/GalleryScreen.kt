@@ -27,6 +27,17 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import com.oflinetok.app.ui.BatchMedia
 import com.oflinetok.app.ui.BatchMediaPanel
+import com.oflinetok.app.ui.MediaHeader
+import com.oflinetok.app.ui.MediaSearch
+import com.oflinetok.app.ui.MediaRoundAction
+import com.oflinetok.app.ui.MediaAccessSheet
+import com.oflinetok.app.ui.MediaBackground
+import com.oflinetok.app.ui.MediaSurface
+import com.oflinetok.app.ui.MediaAccent
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -65,6 +76,8 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     var albumId by remember { mutableStateOf<String?>(null) }
     var opened by remember { mutableStateOf<Uri?>(null) }
     var manage by remember { mutableStateOf<GalleryPhoto?>(null) }
+    var manageMode by remember{mutableStateOf("menu")}
+    var accessSheet by remember{mutableStateOf(!permitted)}
     var editing by remember { mutableStateOf<GalleryPhoto?>(null) }
     var query by remember { mutableStateOf("") }
     var sort by remember { mutableStateOf("最新") }
@@ -81,6 +94,7 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         permitted = hasPhotoPermission(context)
         partial = hasPartialPhotoAccess(context)
+        accessSheet=false
         revision++
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -130,40 +144,29 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
         if (viewerOpen) opened = null else albumId = null
     }
     if (!permitted) {
-        Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Text("图片相册", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(12.dp))
-            Text("仅扫描手机中的图片，不读取视频。授权后自动显示图片，无需手动导入。")
-            Spacer(Modifier.height(20.dp))
-            Button(onClick = { launcher.launch(photoPermissions) }) { Text("授权访问图片") }
-            TextButton(onClick = {
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-            }) { Text("打开应用设置") }
+        Box(Modifier.fillMaxSize().background(MediaBackground),contentAlignment=Alignment.Center){
+            MediaRoundAction(Icons.Filled.PhotoLibrary,"授权访问图片",{accessSheet=true})
         }
     } else if (editing != null) {
         PhotoEditor(editing!!, onBack = { editing = null }, onSaved = { revision++; editing = null })
     } else if (viewerOpen && shown.isNotEmpty()) {
-        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manage = it }, onEdit = { editing = it }, favorites = favorites, onFavorite = { favorite(it) })
+        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manageMode="menu";manage = it }, onEdit = { editing = it }, favorites = favorites, onFavorite = { favorite(it) })
     } else {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("图片（${photos.size}）", style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = { revision++ }) { Icon(Icons.Filled.Refresh, "刷新图片") }
+        Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()) {
+            MediaHeader("图片",shown.size){
+                if(partial)MediaRoundAction(Icons.Filled.LockOpen,"管理图片访问",{accessSheet=true})
+                MediaRoundAction(Icons.Filled.Refresh,"刷新图片",{revision++})
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("搜索图片名称") }, modifier = Modifier.weight(1f))
-                Box {
-                    TextButton(onClick = { sortOpen = true }) { Text(sort) }
-                    DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
-                        listOf("最新", "最早", "名称", "大小").forEach { option ->
-                            DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; sortOpen = false })
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                MediaSearch(query,{query=it},Modifier.weight(1f),"搜索图片")
+                Box{
+                    MediaRoundAction(Icons.Filled.Sort,"排序",{sortOpen=true},active=sort!="最新")
+                    DropdownMenu(expanded=sortOpen,onDismissRequest={sortOpen=false}){
+                        listOf("最新","最早","名称","大小").forEach{option->
+                            DropdownMenuItem(text={Text(option)},onClick={sort=option;sortOpen=false},trailingIcon={if(sort==option)Icon(Icons.Filled.Star,null,tint=MediaAccent)})
                         }
                     }
                 }
-            }
-            if (partial) TextButton(onClick = { launcher.launch(photoPermissions) }) {
-                Text("目前仅授权部分图片，点击选择更多")
             }
             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 item { FilterChip(selected = albumId == null && !favoriteOnly, onClick = { albumId = null; favoriteOnly = false }, label = { Text("全部图片") }) }
@@ -185,14 +188,16 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                 BatchMediaPanel(shown.map{BatchMedia(it.uri,it.name,it.mimeType)}, onRemoved = { uri ->
                     photos=photos.filterNot{it.uri==uri}
                     favorites=favorites-uri.toString();favoritePrefs.edit().putStringSet("uris",favorites).apply()
-                }, onRefresh={revision++}, modifier=Modifier.weight(1f).fillMaxWidth()) { selected,toggle,gridModifier ->
-                    PhotoGrid(shown,onOpen={opened=it.uri},onManage={manage=it},modifier=gridModifier,selected=selected,onToggle=toggle)
+                }, onRefresh={revision++}, modifier=Modifier.weight(1f).fillMaxWidth(),onSingleAction={uri,mode->shown.firstOrNull{it.uri==uri}?.let{manageMode=mode;manage=it}}) { selected,toggle,gridModifier ->
+                    PhotoGrid(shown,onOpen={opened=it.uri},onManage={manageMode="menu";manage=it},modifier=gridModifier,selected=selected,onToggle=toggle)
                 }
             }
         }
     }
+    if(accessSheet)MediaAccessSheet(photo=true,onDismiss={accessSheet=false},onRequest={accessSheet=false;launcher.launch(photoPermissions)},onSettings={accessSheet=false;context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",context.packageName,null)))})
     PhotoFileActions(
         photo = manage,
+        initialMode=manageMode,
         onDismiss = { manage = null },
         onChanged = { photo, name ->
             if (name == null) {

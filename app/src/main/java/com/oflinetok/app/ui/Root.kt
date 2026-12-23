@@ -17,6 +17,25 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.clickable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
+import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -220,24 +239,24 @@ fun OflineTokRoot(
         if (!vaultOpen) Scaffold(
             containerColor = Color.Black,
             bottomBar = {
-                if (!immersive && externalRequest == null) NavigationBar(containerColor = Color.Black) {
+                if (!immersive && externalRequest == null) Surface(color=MediaBackground) {
+                    Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal=8.dp,vertical=6.dp).background(MediaSurface,RoundedCornerShape(28.dp)).padding(4.dp),
+                        horizontalArrangement=Arrangement.SpaceEvenly,verticalAlignment=Alignment.CenterVertically){
                     Tab.entries.forEach { t ->
-                        NavigationBarItem(
-                            selected = tab == t,
-                            onClick = {
-                                if (t == Tab.Home && tab == Tab.Home) vm.reshuffle()
-                                tab = t
-                            },
-                            icon = { Icon(if (tab == t) t.selected else t.unselected, t.label) },
-                            label = { Text(t.label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color.White,
-                                selectedTextColor = Color.White,
-                                unselectedIconColor = Color.Gray,
-                                unselectedTextColor = Color.Gray,
-                                indicatorColor = Color.Transparent,
-                            ),
-                        )
+                        val active=tab==t
+                        val scale by animateFloatAsState(if(active)1f else .9f,spring(),label="navigation")
+                        val tint by animateColorAsState(if(active)MediaAccent else MediaMuted,label="navTint")
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).clickable{
+                            if(t==Tab.Home&&tab==Tab.Home)vm.reshuffle()
+                            tab=t
+                        }.padding(vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                            Box(Modifier.width(48.dp).height(30.dp).graphicsLayer{scaleX=scale;scaleY=scale}
+                                .background(if(active)Color(0xFF2C4652)else Color.Transparent,CircleShape),contentAlignment=Alignment.Center){
+                                Icon(if(active)t.selected else t.unselected,t.label,tint=tint,modifier=Modifier.size(23.dp))
+                            }
+                            Text(t.label,color=tint,style=MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     }
                 }
             },
@@ -249,7 +268,10 @@ fun OflineTokRoot(
                     }
                 } else if (tab != Tab.Photos && !permitted) {
                     PermissionScreen(onRequest = { launcher.launch(videoPermissions) })
-                } else when (tab) {
+                } else {
+                    val pageAlpha=remember(tab){Animatable(if(tab==Tab.Home)1f else .65f)}
+                    LaunchedEffect(tab){pageAlpha.animateTo(1f,tween(180))}
+                    Box(Modifier.fillMaxSize().graphicsLayer{alpha=pageAlpha.value}) { when (tab) {
                     Tab.Home -> HomeFeed(
                         vm, active = openedFeed == null,
                         controlsVisible = !controlsHidden, landscape = landscape,
@@ -266,6 +288,7 @@ fun OflineTokRoot(
                         onManageAccess = { launcher.launch(videoPermissions) },
                         onOpenVault = { vaultSource = null; vaultOpen = true },
                     )
+                    } }
                 }
             }
         }
@@ -312,34 +335,23 @@ private fun AllVideosScreen(vm: AppViewModel) {
     val meta by vm.meta.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("全部视频（${videos.size}）", style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = { vm.load(forceScan = true) }, enabled = !loading && !scanning) {
-                Icon(Icons.Filled.Refresh, "重新扫描")
-            }
+    Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()) {
+        MediaHeader("视频",videos.size){
+            MediaRoundAction(Icons.Filled.Refresh,"重新扫描",{vm.load(forceScan=true)},enabled=!loading&&!scanning)
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(query, { query = it }, singleLine = true, placeholder = { Text("搜索视频名称") }, modifier = Modifier.weight(1f))
-            Box {
-                TextButton(onClick = { menu = true }) { Text(sort) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    listOf("最新", "最早", "名称", "大小", "时长").forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { sort = option; menu = false })
-                    }
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+            MediaSearch(query,{query=it},Modifier.weight(1f),"搜索视频")
+            Box{
+                MediaRoundAction(Icons.Filled.Sort,"排序",{menu=true},active=sort!="最新")
+                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                    listOf("最新","最早","名称","大小","时长").forEach{option->DropdownMenuItem(text={Text(option)},onClick={sort=option;menu=false})}
                 }
             }
-            Box {
-                TextButton(onClick = { folderMenu = true }) { Text(if (folder == null) "文件夹" else "已筛选") }
-                DropdownMenu(expanded = folderMenu, onDismissRequest = { folderMenu = false }) {
-                    DropdownMenuItem(text = { Text("全部文件夹") }, onClick = { folder = null; folderMenu = false })
-                    folders.forEach { option ->
-                        DropdownMenuItem(text = { Text(option) }, onClick = { folder = option; folderMenu = false })
-                    }
+            Box{
+                MediaRoundAction(Icons.Filled.Folder,"文件夹",{folderMenu=true},active=folder!=null)
+                DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                    DropdownMenuItem(text={Text("全部文件夹")},onClick={folder=null;folderMenu=false})
+                    folders.forEach{option->DropdownMenuItem(text={Text(option)},onClick={folder=option;folderMenu=false})}
                 }
             }
         }

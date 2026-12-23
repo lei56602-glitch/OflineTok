@@ -20,6 +20,10 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.sp
 import kotlin.math.max
 import androidx.compose.runtime.*
@@ -117,7 +121,6 @@ internal fun PhotoEditor(photo:GalleryPhoto,onBack:()->Unit,onSaved:()->Unit){
             IconButton(onClick={leave()},enabled=!saving){Icon(Icons.Filled.Close,"取消")}
             Column(Modifier.weight(1f)){
                 Text("图片编辑",style=MaterialTheme.typography.titleMedium)
-                Text("本地编辑 · 保留原图",style=MaterialTheme.typography.labelSmall,color=Color(0xFFAAAAAA))
             }
             Button(enabled=!saving,onClick={
                 saving=true
@@ -335,7 +338,6 @@ internal fun PhotoEditor(photo:GalleryPhoto,onBack:()->Unit,onSaved:()->Unit){
                             TextButton(onClick={val i=selectedIndex;commit(s.copy(marks=s.marks.filterIndexed{idx,_->idx!=i}));selectedIndex=-1}){Text("删除标注",color=MaterialTheme.colorScheme.error)}
                         }
                     }
-                    Text(if(section=="标尺")"拖动端点精准定位，拖动标尺中间可整体移动。" else "点击选中，直接拖动文字或标识。",modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall,color=Color(0xFFAAAAAA))
                 }
             }
         }
@@ -368,7 +370,9 @@ internal fun PhotoEditor(photo:GalleryPhoto,onBack:()->Unit,onSaved:()->Unit){
 @Composable
 private fun EditorTile(label:String,icon:ImageVector,selected:Boolean,onClick:()->Unit){
     val accent=Color(0xFF65D8FF)
-    Column(Modifier.width(64.dp).height(61.dp).background(if(selected)Color(0xFF233C46)else Color(0xFF252525),RoundedCornerShape(12.dp))
+    val bg by animateColorAsState(if(selected)Color(0xFF233C46)else Color(0xFF252525),label="toolColor")
+    val scale by animateFloatAsState(if(selected)1f else .94f,spring(),label="toolScale")
+    Column(Modifier.width(64.dp).height(61.dp).graphicsLayer{scaleX=scale;scaleY=scale}.background(bg,RoundedCornerShape(16.dp))
         .border(1.dp,if(selected)accent.copy(alpha=.65f)else Color.Transparent,RoundedCornerShape(12.dp)).clickable(onClick=onClick),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center){
         Icon(icon,label,tint=if(selected)accent else Color(0xFFE5E5E5),modifier=Modifier.size(23.dp))

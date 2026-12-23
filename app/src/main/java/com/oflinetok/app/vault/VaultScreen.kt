@@ -48,6 +48,8 @@ import com.oflinetok.app.gallery.GalleryRepository
 import com.oflinetok.app.gallery.hasPhotoPermission
 import com.oflinetok.app.gallery.photoPermissions
 import com.oflinetok.app.ui.AppViewModel
+import com.oflinetok.app.ui.MediaAccessSheet
+import com.oflinetok.app.ui.MediaRoundAction
 import com.oflinetok.app.ui.FileOutcome
 import com.oflinetok.app.ui.performMediaFile
 import kotlinx.coroutines.CompletableDeferred
@@ -168,6 +170,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     var sources by remember{mutableStateOf<List<ImportSource>>(emptyList())}
     var sourceLoading by remember{mutableStateOf(false)}
     var photoAllowed by remember{mutableStateOf(hasPhotoPermission(context))}
+    var accessSheet by remember{mutableStateOf(false)}
     var selected by remember{mutableStateOf<Set<String>?>(null)}
     var importSelected by remember{mutableStateOf<Set<String>>(emptySet())}
     var initialHandled by remember{mutableStateOf(false)}
@@ -182,7 +185,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     val close by rememberUpdatedState(onClose)
     val blocked=busy||removing
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
-        photoAllowed=hasPhotoPermission(context);revision++
+        accessSheet=false;photoAllowed=hasPhotoPermission(context);revision++
     }
     fun lock(){
         bioSignal?.cancel();bioSignal=null;bioMaster?.fill(0);bioMaster=null
@@ -318,7 +321,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
             IconButton(onClick={back()},enabled=!blocked){Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回")}
             Column(Modifier.weight(1f)){
                 Text(when{key==null->"私密空间";preview!=null->shown.firstOrNull{it.id==preview}?.name?:"私密预览";importing->"导入"+if(photos)"图片"else"视频";selected!=null->"已选 ${selected?.size?:0} 项";else->"私密空间"},style=MaterialTheme.typography.titleLarge,maxLines=1,overflow=TextOverflow.Ellipsis)
-                if(key!=null)Text(if(importing)"已选 ${importSelected.size} 项"else if(preview!=null)"加密媒体 · "+if(photos)"左右滑动"else"上下滑动"else"本地加密 · ${shown.size} 项",style=MaterialTheme.typography.labelSmall,color=Color(0xFF9CA4AF))
+                if(key!=null&&preview==null)Text(if(importing)"${importSelected.size} 项"else "${shown.size} 项",style=MaterialTheme.typography.labelSmall,color=Color(0xFF9CA4AF))
             }
             if(key!=null&&importing){
                 TextButton(enabled=!blocked,onClick={importSelected=sourceTiles.map{it.id}.toSet()}){Text("全选")}
@@ -386,9 +389,11 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
                 }
             }
             if(importing){
-                if(photos&&photoAllowed)TextButton(onClick={permission.launch(photoPermissions)},enabled=!blocked){Text("授权更多图片")}
+                if(photos&&photoAllowed&&com.oflinetok.app.gallery.hasPartialPhotoAccess(context))Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),horizontalArrangement=Arrangement.End){
+                    MediaRoundAction(Icons.Filled.LockOpen,"授权更多图片",{accessSheet=true},enabled=!blocked)
+                }
                 if(photos&&!photoAllowed)Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                    Column(horizontalAlignment=Alignment.CenterHorizontally){Text("需要图片访问权限");Button(onClick={permission.launch(photoPermissions)},enabled=!blocked){Text("授权并导入图片")}}
+                    MediaRoundAction(Icons.Filled.PhotoLibrary,"授权图片",{accessSheet=true},enabled=!blocked)
                 }else if(sourceLoading)Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator()}
                 else if(sourceTiles.isEmpty())Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text("没有可导入的文件")}
                 else VaultGrid(sourceTiles,store,key,cache,importSelected,{toggleSource(it.id)},{toggleSource(it.id)},Modifier.weight(1f).fillMaxWidth())
@@ -402,12 +407,13 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
                 }else VaultGrid(tiles,store,key,cache,selected,onClick={tile->
                     if(selected!=null)toggle(tile.id)else tile.entry?.let{preview=it.id;previewStart=it.id}
                 },onLongClick={toggle(it.id)},modifier=Modifier.weight(1f).fillMaxWidth())
-                Button(enabled=!blocked,onClick={selected=null;importing=true;importSelected=emptySet();if(photos&&!photoAllowed)permission.launch(photoPermissions)},modifier=Modifier.fillMaxWidth().padding(12.dp)){
+                Button(enabled=!blocked,onClick={selected=null;importing=true;importSelected=emptySet();if(photos&&!photoAllowed)accessSheet=true},modifier=Modifier.fillMaxWidth().padding(12.dp)){
                     Icon(Icons.Filled.Add,null);Spacer(Modifier.width(8.dp));Text(if(photos)"导入图片"else"导入视频")
                 }
             }
         }
     }
+    if(accessSheet)MediaAccessSheet(photo=true,onDismiss={accessSheet=false},onRequest={accessSheet=false;permission.launch(photoPermissions)})
     action?.let{which->
         when(which){
             VaultAction.Import->AlertDialog(onDismissRequest={action=null},title={Text("移入私密空间？")},text={Text("已选 ${actionSources.size} 项。加密并完整校验成功后自动请求移除原件；系统可能要求你确认。失败或取消授权时保留原文件。")},

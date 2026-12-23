@@ -33,6 +33,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +47,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import com.oflinetok.app.data.VideoItem
 import com.oflinetok.app.data.VideoMeta
 
@@ -55,7 +61,7 @@ fun VideoGrid(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
-    val manage = LocalVideoFileActions.current
+    val singleAction = LocalVideoSingleAction.current
     val context = LocalContext.current
     val state = rememberLazyGridState()
     LaunchedEffect(state, videos) {
@@ -72,29 +78,30 @@ fun VideoGrid(
     val batchRemoved = LocalBatchVideoRemoved.current
     val batchRefresh = LocalBatchVideoRefresh.current
     BatchMediaPanel(videos.filterNot { it.externalReadOnly }.map { BatchMedia(it.uri,it.fileName,"video/"+it.fileName.substringAfterLast('.',"mp4").lowercase()) },
-        onRemoved = { uri -> videos.firstOrNull { it.uri == uri }?.let(batchRemoved) }, onRefresh = batchRefresh, modifier = modifier.fillMaxSize()) { selected, toggle, gridModifier ->
+        onRemoved = { uri -> videos.firstOrNull { it.uri == uri }?.let(batchRemoved) }, onRefresh = batchRefresh, modifier = modifier.fillMaxSize(), onSingleAction = {uri,mode -> videos.firstOrNull{it.uri==uri}?.let{singleAction(it,mode)} }) { selected, toggle, gridModifier ->
     LazyVerticalGrid(
         state = state,
         columns = GridCells.Fixed(3),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+        contentPadding = PaddingValues(start=6.dp,end=6.dp,top=6.dp,bottom=8.dp),
         modifier = gridModifier.fillMaxWidth(),
     ) {
         items(videos.size, key = { videos[it].id }) { index ->
             val video = videos[index]
             val m = meta[video.id]
+            val checked=selected?.contains(video.uri)==true
+            val scale by animateFloatAsState(if(checked).94f else 1f,spring(),label="selectedVideo")
             Box(
                 Modifier
                     .aspectRatio(9f / 16f)
-                    .background(Color(0xFF1A1A1A))
+                    .graphicsLayer { scaleX=scale;scaleY=scale }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MediaSurface)
                     .combinedClickable(onClick = { if(selected != null) { if(!video.externalReadOnly) toggle(video.uri) } else onOpen(index) }, onLongClick = { if(!video.externalReadOnly) toggle(video.uri) }),
             ) {
                 FastVideoThumbnail(video, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                if(selected != null && !video.externalReadOnly) Checkbox(checked = video.uri in selected, onCheckedChange = { toggle(video.uri) }, modifier = Modifier.align(Alignment.TopStart))
-                if(selected == null) IconButton(onClick={manage(video)},modifier=Modifier.align(Alignment.TopEnd).padding(4.dp).size(34.dp).background(Color.Black.copy(alpha=.5f),CircleShape)){
-                    Icon(Icons.Filled.MoreVert,"视频管理",tint=Color.White,modifier=Modifier.size(20.dp))
-                }
+                if(selected != null && !video.externalReadOnly) MediaSelectionMark(checked,Modifier.align(Alignment.TopEnd).padding(6.dp))
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -103,7 +110,7 @@ fun VideoGrid(
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                 ) {
                     Column {
-                    Text(video.name, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Keep the cover clean; the filename remains available in the viewer and details.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),

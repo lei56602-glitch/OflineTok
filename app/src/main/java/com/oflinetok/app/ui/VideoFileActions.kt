@@ -99,6 +99,7 @@ internal fun performMediaFile(context: Context, uri: Uri, name: String?, already
     }
 }
 
+internal val LocalVideoSingleAction = staticCompositionLocalOf<(VideoItem,String)->Unit>{ {_,_->} }
 internal val LocalBatchVideoRemoved = staticCompositionLocalOf<(VideoItem)->Unit>{ {} }
 internal val LocalBatchVideoRefresh = staticCompositionLocalOf<()->Unit>{ {} }
 
@@ -161,6 +162,8 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
             mode = "menu"
             input = video.fileName.substringBeforeLast('.')
         }
+    }, LocalVideoSingleAction provides { video,requested ->
+        if(!busy){selected=video;mode=requested;input=video.fileName.substringBeforeLast('.')}
     }, LocalBatchVideoRemoved provides { video -> vm.onVideoFileChanged(video,null) }, LocalBatchVideoRefresh provides { vm.load(forceScan = true) }) { content() }
 
     selected?.let { video ->
@@ -197,7 +200,7 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
                 title = { Text("视频详细路径") },
                 text = {
                     Column {
-                        Text("文件名称：${video.fileName}")
+                        Text("文件名称：${video.fileName}",modifier=Modifier.pointerInput(video.uri){detectTapGestures(onLongPress={if(!video.externalReadOnly){selected=null;shortcut(videoImportSource(video))}})})
                         Text(if (absolute != null) "完整存储路径：" else if (relative != null) "相对存储路径：" else "文件访问地址（URI）：")
                         SelectionContainer { Text(location) }
                         if (absolute == null) Text("Android 未提供此文件的完整物理路径。")

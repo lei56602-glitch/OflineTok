@@ -1,6 +1,7 @@
 package com.oflinetok.app.ui
 
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -63,8 +64,10 @@ fun SearchScreen(vm: AppViewModel) {
     Column(
         Modifier
             .fillMaxSize()
+            .background(MediaBackground)
             .statusBarsPadding(),
     ) {
+        Text("搜索",style=MaterialTheme.typography.headlineMedium,modifier=Modifier.padding(start=20.dp,top=8.dp))
         Row(
             Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -40,6 +40,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.getValue
+import com.oflinetok.app.ui.MediaSelectionMark
+import com.oflinetok.app.ui.MediaSurface
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
@@ -67,9 +76,10 @@ internal fun PhotoGrid(
     val state = rememberLazyGridState()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(104.dp),
+        contentPadding=PaddingValues(6.dp),
         state = state,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier,
     ) {
         items(photos, key = { it.uri.toString() }) { value ->
@@ -84,7 +94,9 @@ internal fun PhotoGrid(
                     .crossfade(false)
                     .build()
             }
-            Box(Modifier.aspectRatio(1f).background(Color(0xFF202020))
+            val checked=selected?.contains(value.uri)==true
+            val scale by animateFloatAsState(if(checked).94f else 1f,spring(),label="selectedPhoto")
+            Box(Modifier.aspectRatio(1f).graphicsLayer{scaleX=scale;scaleY=scale}.clip(RoundedCornerShape(10.dp)).background(MediaSurface)
                 .combinedClickable(onClick = { if(selected!=null) onToggle(value.uri) else onOpen(value) }, onLongClick = { onToggle(value.uri) })) {
                 AsyncImage(
                     model = request, contentDescription = value.name,
@@ -92,10 +104,7 @@ internal fun PhotoGrid(
                     error = rememberVectorPainter(Icons.Filled.Image),
                     modifier = Modifier.fillMaxSize(),
                 )
-                if(selected!=null) Checkbox(checked = value.uri in selected, onCheckedChange = { onToggle(value.uri) }, modifier = Modifier.align(Alignment.TopStart))
-                else IconButton(onClick={onManage(value)},modifier=Modifier.align(Alignment.TopEnd).padding(4.dp).size(32.dp).background(Color.Black.copy(alpha=.5f),CircleShape)){
-                    Icon(Icons.Filled.MoreVert,"图片管理",tint=Color.White,modifier=Modifier.size(19.dp))
-                }
+                if(selected!=null) MediaSelectionMark(checked,Modifier.align(Alignment.TopEnd).padding(6.dp))
             }
         }
     }

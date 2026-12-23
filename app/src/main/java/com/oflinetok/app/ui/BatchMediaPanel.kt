@@ -11,7 +11,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.*
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -67,6 +74,7 @@ internal fun BatchMediaPanel(
     onRemoved:(Uri)->Unit,
     onRefresh:()->Unit,
     modifier:Modifier=Modifier,
+    onSingleAction:((Uri,String)->Unit)?=null,
     content:@Composable (selected:Set<Uri>?,toggle:(Uri)->Unit,modifier:Modifier)->Unit,
 ){
     val context=LocalContext.current
@@ -124,17 +132,26 @@ internal fun BatchMediaPanel(
     }
     BackHandler(enabled=selected!=null&&!busy){selected=null}
     Column(modifier){
-        Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
-            if(selected==null)TextButton(onClick={selected=emptySet()},enabled=items.isNotEmpty()){Text("多选")}
-            else{
-                Text("已选 ${selected?.size?:0} 项",modifier=Modifier.weight(1f))
-                TextButton(onClick={selected=items.map{it.uri}.toSet()},enabled=!busy){Text("全选")}
-                TextButton(onClick={selected=null},enabled=!busy){Text("取消")}
-                Box {
-                    IconButton(onClick={menuOpen=true},enabled=!busy&&!selected.isNullOrEmpty()){Icon(Icons.Filled.MoreVert,"更多批量操作")}
+        AnimatedVisibility(visible=selected!=null,enter=expandVertically()+fadeIn(),exit=shrinkVertically()+fadeOut()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp).background(MediaSurface,RoundedCornerShape(20.dp)).padding(horizontal=4.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick={selected=null},enabled=!busy){Icon(Icons.Filled.Close,"取消选择")}
+                Text("${selected?.size?:0} 项",modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                MediaRoundAction(Icons.Filled.SelectAll,"全选",{selected=items.map{it.uri}.toSet()},enabled=!busy,active=selected?.size==items.size)
+                Box{
+                    MediaRoundAction(Icons.Filled.MoreVert,"更多操作",{menuOpen=true},enabled=!busy&&!selected.isNullOrEmpty())
                     DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
-                        BatchOperation.entries.forEach{op->DropdownMenuItem(text={Text(op.label,color=if(op==BatchOperation.Delete)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)},
-                            onClick={menuOpen=false;operation=op})}
+                        val single=selected?.singleOrNull()
+                        if(single!=null&&onSingleAction!=null){
+                            DropdownMenuItem(text={Text("重命名")},leadingIcon={Icon(Icons.Filled.Edit,null)},onClick={menuOpen=false;selected=null;onSingleAction(single,"rename")})
+                            DropdownMenuItem(text={Text("详细路径")},leadingIcon={Icon(Icons.Filled.Info,null)},onClick={menuOpen=false;selected=null;onSingleAction(single,"path")})
+                            HorizontalDivider()
+                        }
+                        BatchOperation.entries.forEach{op->
+                            DropdownMenuItem(text={Text(op.label,color=if(op==BatchOperation.Delete)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)},
+                                leadingIcon={Icon(when(op){BatchOperation.Delete->Icons.Filled.Delete;BatchOperation.Copy->Icons.Filled.ContentCopy;BatchOperation.Move->Icons.Filled.DriveFileMove},null)},
+                                onClick={menuOpen=false;operation=op})
+                        }
                     }
                 }
             }
