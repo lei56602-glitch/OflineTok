@@ -119,10 +119,6 @@ fun LibraryScreen(
             Box(Modifier.align(Alignment.CenterEnd)) {
                 if (loading || scanning) {
                     CircularProgressIndicator(Modifier.padding(12.dp).padding(2.dp), strokeWidth = 2.dp)
-                } else {
-                    IconButton(onClick = { vm.load(forceScan = true) }) {
-                        Icon(Icons.Filled.Refresh, "重新扫描视频")
-                    }
                 }
             }
         }

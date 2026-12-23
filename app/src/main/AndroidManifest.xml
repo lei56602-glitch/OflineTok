@@ -27,6 +27,7 @@
     <application
         android:name=".OflineTokApp"
         android:allowBackup="true"
+        android:usesCleartextTraffic="true"
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"

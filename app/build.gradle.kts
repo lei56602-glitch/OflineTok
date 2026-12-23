@@ -12,8 +12,8 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "3.0-preview8"
+        versionCode = 25
+        versionName = "3.0-preview9"
 
         // ONNX Runtime ships native code per CPU type; phones only need the ARM ones.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -78,6 +78,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
 
     implementation("androidx.media3:media3-exoplayer:1.7.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.7.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.7.1")
     implementation("androidx.media3:media3-ui:1.7.1")
     implementation("org.videolan.android:libvlc-all:3.7.0")
 

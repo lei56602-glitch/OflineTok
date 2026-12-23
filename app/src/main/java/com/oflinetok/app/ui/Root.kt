@@ -1,6 +1,14 @@
 package com.oflinetok.app.ui
 
 import kotlinx.coroutines.delay
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.os.Build
+import com.oflinetok.app.gallery.hasPhotoPermission
+import com.oflinetok.app.sources.SourceScreen
+import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.CompositionLocalProvider
 import com.oflinetok.app.vault.VaultHost
@@ -62,6 +70,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
@@ -94,7 +103,7 @@ private enum class Tab(val label: String, val selected: ImageVector, val unselec
     Home("首页", Icons.Filled.Home, Icons.Outlined.Home),
     Videos("视频", Icons.Filled.List, Icons.Filled.List),
     Photos("图片", Icons.Filled.PhotoLibrary, Icons.Filled.PhotoLibrary),
-    Search("搜索", Icons.Filled.Search, Icons.Outlined.Search),
+    Search("播放源", Icons.Filled.LiveTv, Icons.Filled.LiveTv),
     Library("我的", Icons.Filled.Person, Icons.Outlined.Person),
 }
 
@@ -110,12 +119,18 @@ fun OflineTokRoot(
     if (updates.dialogOpen.collectAsStateWithLifecycle().value && externalRequest == null) UpdateDialog(updates)
     var permitted by remember { mutableStateOf(hasVideoPermission(context)) }
     var partialOnly by remember { mutableStateOf(hasPartialAccessOnly(context)) }
+    var photoGranted by remember { mutableStateOf(hasPhotoPermission(context)) }
+    var accessAttempted by rememberSaveable { mutableStateOf(context.getSharedPreferences("ui",0).getBoolean("media_access_requested",false)) }
+    var mediaRevision by remember { mutableIntStateOf(0) }
 
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         permitted = hasVideoPermission(context)
         partialOnly = hasPartialAccessOnly(context)
+        photoGranted=hasPhotoPermission(context)
+        accessAttempted=true
+        context.getSharedPreferences("ui",0).edit().putBoolean("media_access_requested",true).apply()
         if (permitted) vm.load()
     }
 
@@ -125,6 +140,7 @@ fun OflineTokRoot(
         permitted = hasVideoPermission(context)
         partialOnly = hasPartialAccessOnly(context)
         // Just granted "All files access" in settings: search storage right away.
+        photoGranted=hasPhotoPermission(context)
         val nowAllFiles = VideoRepository.canScanAllFiles()
         val gained = nowAllFiles && !allFiles
         allFiles = nowAllFiles
@@ -141,29 +157,21 @@ fun OflineTokRoot(
         )
     }
 
-    // Photo permissions and queries are independent; a denied video permission must not block photos.
-    // Analyze videos for smart features in the background while the app is open.
-    val ai: AiViewModel = viewModel()
-    val aiReady = ai.state.collectAsStateWithLifecycle().value is AiState.Ready
-    val visibleVideos by vm.visibleVideos.collectAsStateWithLifecycle()
-    val tagNames = vm.allTags.collectAsStateWithLifecycle().value.map { it.tag }
-    LaunchedEffect(permitted, aiReady, visibleVideos) {
-        if (permitted && aiReady) {
-            delay(2000) // Give the initial video list and visible covers priority over AI indexing.
-            ai.index(visibleVideos)
+    // MediaStore notifies the app when another app adds, removes or modifies a video.
+    DisposableEffect(permitted){
+        val resolver=context.contentResolver
+        val observer=object:ContentObserver(Handler(Looper.getMainLooper())){
+            override fun onChange(selfChange:Boolean){mediaRevision++}
         }
+        val uri=if(Build.VERSION.SDK_INT>=29)MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val registered=permitted&&runCatching{resolver.registerContentObserver(uri,true,observer)}.isSuccess
+        onDispose{if(registered)resolver.unregisterContentObserver(observer)}
     }
-    LaunchedEffect(permitted, aiReady, tagNames) { if (permitted && aiReady) ai.prepareTags(tagNames) }
-    val aiVersion by ai.version.collectAsStateWithLifecycle()
-    val tagSignature by vm.tagSignature.collectAsStateWithLifecycle()
-    val neverAi by vm.neverAiTags.collectAsStateWithLifecycle()
-    val visibleIds = remember(visibleVideos) { visibleVideos.map { it.id } }
-    LaunchedEffect(permitted, aiReady, aiVersion, tagSignature, visibleIds, neverAi) {
-        if (permitted && aiReady) ai.retag(vm.meta.value, visibleVideos, neverAi)
+    LaunchedEffect(mediaRevision,permitted){
+        if(permitted&&mediaRevision>0){delay(450);vm.refreshAfterFileOperations()}
     }
-    val computedAiTags by ai.aiTags.collectAsStateWithLifecycle()
-    LaunchedEffect(computedAiTags) { vm.setAiTags(computedAiTags) }
-
+    // Do not start or index the retired AI search model.
+    LaunchedEffect(Unit){vm.setAiTags(emptyMap())}
     val openedFeed by vm.openedFeed.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
     var externalError by remember(externalRequest) { mutableStateOf(false) }
@@ -181,6 +189,7 @@ fun OflineTokRoot(
     var vaultOpen by remember { mutableStateOf(false) }
     var vaultSource by remember { mutableStateOf<ImportSource?>(null) }
     var photoViewerOpen by remember { mutableStateOf(false) }
+    var sourceViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
     val activity = remember(context) {
@@ -203,8 +212,9 @@ fun OflineTokRoot(
         if (landscape) setLandscapeMode(false)
         controlsHidden = false
         if (tab != Tab.Photos) photoViewerOpen = false
+        if (tab != Tab.Search) sourceViewerOpen = false
     }
-    val immersive = controlsHidden || landscape || (tab == Tab.Photos && photoViewerOpen)
+    val immersive = controlsHidden || landscape || (tab == Tab.Photos && photoViewerOpen) || (tab == Tab.Search && sourceViewerOpen)
     DisposableEffect(activity, immersive) {
         val controller = activity?.let { WindowCompat.getInsetsController(it.window, it.window.decorView) }
         if (immersive) {
@@ -266,8 +276,8 @@ fun OflineTokRoot(
                     if (!externalError && openedFeed == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在打开视频…")
                     }
-                } else if (tab != Tab.Photos && !permitted) {
-                    PermissionScreen(onRequest = { launcher.launch(videoPermissions) })
+                } else if ((!accessAttempted && (!permitted || !photoGranted)) || (tab != Tab.Photos && tab != Tab.Search && !permitted)) {
+                    PermissionScreen(onRequest = { launcher.launch(mediaPermissions) })
                 } else {
                     val pageAlpha=remember(tab){Animatable(if(tab==Tab.Home)1f else .65f)}
                     LaunchedEffect(tab){pageAlpha.animateTo(1f,tween(180))}
@@ -280,12 +290,12 @@ fun OflineTokRoot(
                     )
                     Tab.Videos -> AllVideosScreen(vm)
                     Tab.Photos -> GalleryScreen(onViewerOpen = { photoViewerOpen = it })
-                    Tab.Search -> SearchScreen(vm)
+                    Tab.Search -> SourceScreen(onViewerOpen={sourceViewerOpen=it})
                     Tab.Library -> LibraryScreen(
                         vm = vm,
                         partialOnly = partialOnly,
                         allFilesAccess = allFiles,
-                        onManageAccess = { launcher.launch(videoPermissions) },
+                        onManageAccess = { launcher.launch(mediaPermissions) },
                         onOpenVault = { vaultSource = null; vaultOpen = true },
                     )
                     } }
@@ -336,9 +346,7 @@ private fun AllVideosScreen(vm: AppViewModel) {
     val loading by vm.loading.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()) {
-        MediaHeader("视频",videos.size){
-            MediaRoundAction(Icons.Filled.Refresh,"重新扫描",{vm.load(forceScan=true)},enabled=!loading&&!scanning)
-        }
+        MediaHeader("视频",videos.size)
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
             MediaSearch(query,{query=it},Modifier.weight(1f),"搜索视频")
             Box{

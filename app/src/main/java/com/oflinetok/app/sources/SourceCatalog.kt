@@ -1,0 +1,293 @@
+package com.oflinetok.app.sources
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+internal enum class SourceKind(val label:String){
+    Video("网络视频"),Live("电视直播"),Film("影视点播"),Drama("短剧");
+    companion object{
+        fun parse(s:String?):SourceKind?=entries.firstOrNull{it.name.equals(s,true)||it.label==s}
+            ?:when(s?.lowercase()){
+                "iptv","tv","直播","电视"->Live;"movie","vod","series","电影","电视剧"->Film
+                "short","shortdrama","短剧"->Drama;"video","视频"->Video;else->null
+            }
+    }
+}
+internal data class SourceLine(val name:String,val url:String)
+internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
+internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
+    val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="")
+internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="")
+internal object SourceCatalog{
+    private const val MAX_BYTES=12*1024*1024
+    private const val MAX_ITEMS=30000
+    fun allowed(url:String):Boolean=runCatching{
+        val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https")&&!u.host.isNullOrBlank()&&u.userInfo==null
+    }.getOrDefault(false)
+    private fun resolve(base:String,value:String):String{
+        val v=value.trim()
+        if(v.isBlank()||v.startsWith("javascript:",true))return ""
+        val result=if(allowed(v))v else runCatching{URL(URL(base),v).toString()}.getOrDefault("")
+        return result.takeIf(::allowed).orEmpty()
+    }
+    private fun read(input:InputStream):String=input.use{src->
+        val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(64*1024)
+        while(true){val n=src.read(buffer);if(n<0)break;require(out.size()+n<=MAX_BYTES){"播放源文件过大"};out.write(buffer,0,n)}
+        out.toString("UTF-8").removePrefix("\uFEFF")
+    }
+    fun readFile(context:Context,uri:Uri)=read(requireNotNull(context.contentResolver.openInputStream(uri)))
+    private data class Response(val url:String,val text:String,val type:String)
+    private fun fetch(initial:String):Response{
+        require(allowed(initial)){"请输入有效的 HTTP 或 HTTPS 地址"}
+        var address=initial
+        repeat(5){
+            val conn=URL(address).openConnection() as HttpURLConnection
+            try{
+                conn.instanceFollowRedirects=false
+                conn.connectTimeout=12000;conn.readTimeout=18000
+                conn.setRequestProperty("Accept","application/json, application/vnd.apple.mpegurl, audio/x-mpegurl, text/plain, */*")
+                conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0")
+                val code=conn.responseCode
+                if(code in 300..399){
+                    address=resolve(address,conn.getHeaderField("Location").orEmpty())
+                    require(allowed(address)){"无效跳转地址"}
+                }else{
+                    require(code in 200..299){"服务器返回 HTTP $code"}
+                    val type=conn.contentType.orEmpty()
+                    if(type.startsWith("video/")||type.startsWith("audio/")&&!type.contains("mpegurl"))
+                        return Response(address,"",type)
+                    return Response(address,read(conn.inputStream),type)
+                }
+            }finally{conn.disconnect()}
+        }
+        error("播放源跳转次数过多")
+    }
+    private fun direct(url:String):Boolean=Uri.parse(url).lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in
+        setOf("mp4","mkv","webm","avi","mov","flv","wmv","rmvb","ts","mpg","mpeg","mpd","m4v","3gp")
+    fun load(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString()):MediaSource{
+        require(allowed(url)){"请输入有效的 HTTP 或 HTTPS 地址"}
+        if(direct(url))return directSource(name,url,kind?:SourceKind.Video,id)
+        val response=fetch(url)
+        if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl")||response.text.isBlank())
+            return directSource(name,response.url,kind?:SourceKind.Video,id)
+        return parse(name,url,response.text,kind,id,response.url)
+    }
+    private fun directSource(name:String,url:String,kind:SourceKind,id:String):MediaSource{
+        val title=name.ifBlank{Uri.parse(url).lastPathSegment?:"网络视频"}
+        return MediaSource(id,title,url,kind,listOf(SourceMedia("0",title,kind=kind,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",url)))))))
+    }
+    private fun classify(raw:String,fallback:SourceKind):SourceKind{
+        val s=raw.lowercase()
+        return when{
+            s.contains("短剧")||s.contains("short drama")||s.contains("shortdrama")->SourceKind.Drama
+            s.contains("直播")||s.contains("iptv")||s.contains("央视")||s.contains("卫视")||s.contains("cctv")||s.contains("频道")->SourceKind.Live
+            s.contains("电影")||s.contains("电视剧")||s.contains("动漫")||s.contains("综艺")||s.contains("movie")||s.contains("series")->SourceKind.Film
+            else->fallback
+        }
+    }
+    fun parse(name:String,url:String,text:String,forced:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url):MediaSource{
+        val clean=text.trim().removePrefix("\uFEFF")
+        require(clean.isNotEmpty()){"播放源为空"}
+        val items:List<SourceMedia>
+        var epg=""
+        if(clean.startsWith("{")||clean.startsWith("[")){
+            val parsed=JSONTokener(clean).nextValue()
+            if(parsed is JSONObject)epg=resolve(base,parsed.optString("epg"))
+            val array=when(parsed){
+                is JSONArray->parsed
+                is JSONObject->parsed.optJSONArray("items")?:parsed.optJSONArray("list")?:parsed.optJSONArray("videos")
+                    ?:parsed.optJSONArray("channels")?:parsed.optJSONArray("data")?:parsed.optJSONObject("data")?.optJSONArray("list")
+                    ?:JSONArray().put(parsed)
+                else->error("不支持的 JSON 格式")
+            }
+            val fallback=forced?:if(parsed is JSONObject)SourceKind.parse(parsed.optString("type"))?:SourceKind.Video else SourceKind.Video
+            items=(0 until minOf(array.length(),MAX_ITEMS)).mapNotNull{i->
+                when(val item=array.opt(i)){
+                    is JSONObject->jsonItem(item,i,base,forced,fallback)
+                    is String->resolve(base,item).takeIf{it.isNotBlank()}?.let{u->SourceMedia(i.toString(),Uri.parse(u).lastPathSegment?:"视频 ${i+1}",kind=fallback,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u)))))}
+                    else->null
+                }
+            }
+        }else if(clean.startsWith("#EXTM3U",true)){
+            // A media/master HLS manifest is one stream, never a list of video segments.
+            if(clean.lineSequence().any{it.startsWith("#EXT-X-TARGETDURATION")||it.startsWith("#EXT-X-STREAM-INF")||it.startsWith("#EXT-X-MEDIA-SEQUENCE")}){
+                require(allowed(base)){"本地 HLS 分段清单需要网络地址"}
+                val live=clean.contains("#EXT-X-TARGETDURATION")&&!clean.contains("#EXT-X-ENDLIST")&&!clean.contains("#EXT-X-PLAYLIST-TYPE:VOD")
+                return directSource(name,base,forced?:if(live)SourceKind.Live else SourceKind.Video,id).copy(url=url)
+            }
+            epg=resolve(base,attribute(clean.lineSequence().first(),"x-tvg-url").ifBlank{attribute(clean.lineSequence().first(),"url-tvg")})
+            var title="";var cover="";var category="";var channel="";var typed=false
+            val rows=mutableListOf<SourceMedia>()
+            for(line in clean.lineSequence()){
+                val l=line.trim()
+                if(l.startsWith("#EXTINF",true)){
+                    title=l.substringAfterLast(',').trim();cover=resolve(base,attribute(l,"tvg-logo"));category=attribute(l,"group-title");channel=attribute(l,"tvg-id")
+                    typed=channel.isNotBlank()||attribute(l,"tvg-name").isNotBlank()
+                }else if(l.isNotBlank()&&!l.startsWith("#")){
+                    val u=resolve(base,l)
+                    if(u.isNotBlank()){
+                        val k=forced?:classify(category+" "+title,if(typed||epg.isNotBlank())SourceKind.Live else SourceKind.Video)
+                        val t=title.ifBlank{Uri.parse(u).lastPathSegment?:"视频 ${rows.size+1}"}
+                        rows.add(SourceMedia(rows.size.toString(),t,cover,category,kind=k,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("线路 1",u)))),channelId=channel))
+                    }
+                    title="";cover="";category="";channel="";typed=false
+                    if(rows.size>=MAX_ITEMS)break
+                }
+            }
+            // Combine channels with the same name/group as alternative lines.
+            items=rows.groupBy{if(it.kind==SourceKind.Live)it.kind.name+"|"+it.category+"|"+it.title else it.id}.values.map{group->
+                val first=group.first();first.copy(episodes=listOf(first.episodes.first().copy(lines=group.flatMap{it.episodes.first().lines}.distinctBy{it.url}.mapIndexed{i,l->l.copy(name="线路 ${i+1}")})))
+            }
+        }else{
+            var category=""
+            val rows=mutableListOf<SourceMedia>()
+            clean.lineSequence().forEach{line->
+                if(rows.size>=MAX_ITEMS)return@forEach
+                val l=line.trim();if(l.isBlank()||l.startsWith("#"))return@forEach
+                if(l.endsWith(",#genre#",true)){category=l.substringBeforeLast(',');return@forEach}
+                val comma=l.indexOf(',')
+                val title=if(comma>0)l.substring(0,comma).trim()else ""
+                val u=resolve(base,if(comma>0)l.substring(comma+1)else l)
+                if(u.isNotBlank()&&(allowed(l)||comma>0)){
+                    val k=forced?:classify(category+" "+title,if(category.isNotBlank())SourceKind.Live else SourceKind.Video)
+                    rows.add(SourceMedia(rows.size.toString(),title.ifBlank{Uri.parse(u).lastPathSegment?:"视频"},category=category,kind=k,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u))))))
+                }
+            }
+            items=rows
+        }
+        require(items.isNotEmpty()){"没有识别到可用视频。请检查源格式，或手动指定类型。"}
+        return MediaSource(id,name.ifBlank{if(url.isBlank())"本地播放源"else Uri.parse(url).host?:"网络播放源"},url,forced,items,epg)
+    }
+    private fun attribute(s:String,key:String)=Regex("""(?:^|\s)${Regex.escape(key)}="([^"]*)"""",RegexOption.IGNORE_CASE).find(s)?.groupValues?.get(1).orEmpty()
+    private fun first(o:JSONObject,vararg keys:String):String=keys.firstNotNullOfOrNull{k->o.optString(k).takeIf{it.isNotBlank()&&it!="null"}}.orEmpty()
+    private fun jsonItem(o:JSONObject,i:Int,base:String,forced:SourceKind?,fallback:SourceKind):SourceMedia?{
+        val title=first(o,"title","name","vod_name","channel","label").ifBlank{"视频 ${i+1}"}
+        val group=first(o,"category","group","group_title","type_name")
+        val cover=resolve(base,first(o,"cover","poster","logo","image","vod_pic","pic"))
+        val explicit=SourceKind.parse(first(o,"kind","type","mediaType"))
+        val k=forced?:explicit?:classify(group+" "+title,if(o.has("vod_name"))SourceKind.Film else fallback)
+        val episodes=mutableListOf<SourceEpisode>()
+        val arr=o.optJSONArray("episodes")?:o.optJSONArray("playlist")
+        if(arr!=null)for(j in 0 until arr.length()){
+            val ep=arr.opt(j)
+            val label=if(ep is JSONObject)first(ep,"title","name","episode").ifBlank{"第 ${j+1} 集"}else"第 ${j+1} 集"
+            val lines=mutableListOf<SourceLine>()
+            if(ep is JSONObject){
+                val lineArray=ep.optJSONArray("lines")
+                if(lineArray!=null)for(n in 0 until lineArray.length()){
+                    val obj=lineArray.optJSONObject(n)
+                    val u=resolve(base,obj?.let{first(it,"url","playUrl","src") }?:lineArray.optString(n))
+                    if(u.isNotBlank())lines.add(SourceLine(obj?.let{first(it,"name","title")}.orEmpty().ifBlank{"线路 ${n+1}"},u))
+                }
+                val u=resolve(base,first(ep,"url","playUrl","src","play_url"));if(u.isNotBlank())lines.add(SourceLine("默认线路",u))
+            }else if(ep is String){val u=resolve(base,ep);if(u.isNotBlank())lines.add(SourceLine("默认线路",u))}
+            if(lines.isNotEmpty())episodes.add(SourceEpisode(label,lines))
+        }
+        val vod=first(o,"vod_play_url")
+        if(episodes.isEmpty()&&vod.isNotBlank()){
+            val lineNames=first(o,"vod_play_from").split("\$\$\$")
+            val grouped=linkedMapOf<String,MutableList<SourceLine>>()
+            vod.split("\$\$\$").forEachIndexed{li,part->
+                part.split("#").forEachIndexed{j,entry->
+                    val titlePart=entry.substringBefore('$',"第 ${j+1} 集")
+                    val address=entry.substringAfter('$',entry)
+                    val u=resolve(base,address)
+                    if(u.isNotBlank())grouped.getOrPut(titlePart){mutableListOf()}.add(SourceLine(lineNames.getOrNull(li)?.ifBlank{"线路 ${li+1}"}?:"线路 ${li+1}",u))
+                }
+            }
+            episodes.addAll(grouped.map{SourceEpisode(it.key,it.value)})
+        }
+        if(episodes.isEmpty()){
+            val u=resolve(base,first(o,"url","playUrl","play_url","src","stream"))
+            if(u.isNotBlank())episodes.add(SourceEpisode("播放",listOf(SourceLine("默认线路",u))))
+        }
+        val remote=first(o,"vod_id")
+        if(episodes.isEmpty()&&remote.isBlank())return null
+        return SourceMedia(i.toString(),title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,first(o,"tvg-id","tvg_id","channelId"))
+    }
+    fun programmeGuide(url:String,channelId:String,title:String):List<String>{
+        if(!allowed(url))return emptyList()
+        val xml=fetch(url).text
+        val parser=android.util.Xml.newPullParser()
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,false)
+        parser.setInput(java.io.StringReader(xml))
+        val now=System.currentTimeMillis()
+        val ids=mutableSetOf<String>()
+        if(channelId.isNotBlank())ids.add(channelId)
+        fun stamp(raw:String?):Long{
+            if(raw.isNullOrBlank())return 0L
+            val format=java.text.SimpleDateFormat(if(raw.trim().length>14)"yyyyMMddHHmmss Z"else"yyyyMMddHHmmss",java.util.Locale.US)
+            format.timeZone=java.util.TimeZone.getTimeZone("UTC")
+            return runCatching{format.parse(raw.trim())?.time?:0L}.getOrDefault(0L)
+        }
+        val result=mutableListOf<Triple<Long,Long,String>>()
+        var event=parser.eventType
+        while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){
+            if(event==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="channel"){
+                val id=parser.getAttributeValue(null,"id").orEmpty()
+                val depth=parser.depth
+                var e=parser.next()
+                while(!(e==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.depth==depth)&&e!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){
+                    if(e==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="display-name"&&parser.nextText().equals(title,true))ids.add(id)
+                    e=parser.next()
+                }
+            }else if(event==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="programme"&&parser.getAttributeValue(null,"channel") in ids){
+                val start=stamp(parser.getAttributeValue(null,"start"));val stop=stamp(parser.getAttributeValue(null,"stop"))
+                val depth=parser.depth;var name=""
+                var e=parser.next()
+                while(!(e==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.depth==depth)&&e!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){
+                    if(e==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="title")name=parser.nextText()
+                    e=parser.next()
+                }
+                if(name.isNotBlank()&&stop>now&&start<now+86400000L)result.add(Triple(start,stop,name))
+            }
+            event=parser.next()
+        }
+        val formatter=java.text.SimpleDateFormat("HH:mm",java.util.Locale.getDefault())
+        return result.sortedBy{it.first}.take(24).map{(start,stop,name)->
+            (if(start<=now&&stop>now)"正在播出 · "else "")+formatter.format(java.util.Date(start))+"  "+name
+        }
+    }
+    fun detail(source:MediaSource,item:SourceMedia):SourceMedia{
+        if(item.episodes.isNotEmpty())return item
+        require(item.remoteId.isNotBlank()&&allowed(source.url)){"该接口没有提供可播放地址"}
+        val old=Uri.parse(source.url)
+        val builder=old.buildUpon().clearQuery()
+        old.queryParameterNames.filterNot{it in setOf("ac","ids","pg","wd")}.forEach{k->old.getQueryParameters(k).forEach{builder.appendQueryParameter(k,it)}}
+        val url=builder.appendQueryParameter("ac","detail").appendQueryParameter("ids",item.remoteId).build().toString()
+        val response=fetch(url)
+        val detail=parse(source.name,source.url,response.text,item.kind,source.id,response.url).items.first()
+        require(detail.episodes.isNotEmpty()){"接口未返回直接可播放的剧集"}
+        return detail.copy(id=item.id,remoteId=item.remoteId,cover=detail.cover.ifBlank{item.cover})
+    }
+    fun save(context:Context,sources:List<MediaSource>){
+        val array=JSONArray()
+        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("items",JSONArray().apply{
+            s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("episodes",JSONArray().apply{
+                i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
+            }))}
+        }))}
+        val file=java.io.File(context.filesDir,"media_sources.json")
+        val tmp=java.io.File(context.filesDir,"media_sources.tmp")
+        tmp.writeText(array.toString());check(tmp.renameTo(file))
+    }
+    fun restore(context:Context):List<MediaSource> =runCatching{
+        val a=JSONArray(java.io.File(context.filesDir,"media_sources.json").readText())
+        (0 until a.length()).map{n->val s=a.getJSONObject(n);val items=s.getJSONArray("items")
+            MediaSource(s.getString("id"),s.getString("name"),s.optString("url"),SourceKind.parse(s.optString("kind")),(0 until items.length()).map{j->
+                val i=items.getJSONObject(j);val eps=i.getJSONArray("episodes")
+                SourceMedia(i.getString("id"),i.getString("title"),i.optString("cover"),i.optString("category"),i.optString("description"),SourceKind.parse(i.optString("kind"))?:SourceKind.Video,(0 until eps.length()).map{k->
+                    val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
+                    SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
+                },i.optString("remoteId"),i.optString("channelId"))
+            },s.optString("epg"))
+        }
+    }.getOrDefault(emptyList())
+}

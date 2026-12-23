@@ -40,6 +40,8 @@ val videoPermissions: Array<String> = when {
     else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 }
 
+val mediaPermissions:Array<String> = (videoPermissions.toList()+com.oflinetok.app.gallery.photoPermissions.toList()).distinct().toTypedArray()
+
 /** True when the app can see all videos, or (Android 14+) at least the ones the user picked. */
 fun hasVideoPermission(context: Context): Boolean = videoPermissions.any {
     ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -70,16 +72,15 @@ fun PermissionScreen(onRequest: () -> Unit) {
             modifier = Modifier.size(72.dp),
         )
         Spacer(Modifier.height(24.dp))
-        Text("你的本地视频", style = MaterialTheme.typography.headlineSmall)
+        Text("小李视频", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(12.dp))
         Text(
-            "小李视频自动识别相册视频，支持上下滑动播放。" +
-                "视频和标签均保存在手机本地。",
+            "允许访问图片和视频，自动整理本地媒体。",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(32.dp))
-        Button(onClick = onRequest) { Text("授权访问视频") }
+        Button(onClick = onRequest) { Text("允许访问图片和视频") }
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = {
             context.startActivity(

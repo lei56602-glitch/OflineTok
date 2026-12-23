@@ -33,7 +33,7 @@ internal val MediaMuted=Color(0xFF929AA5)
 internal fun MediaHeader(title:String,count:Int,actions:@Composable RowScope.()->Unit={}){
     Row(Modifier.fillMaxWidth().padding(start=20.dp,end=8.dp,top=6.dp,bottom=6.dp),verticalAlignment=Alignment.CenterVertically){
         Row(Modifier.weight(1f),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
-            Text(title,fontSize=28.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-.5).sp)
+            Text(title,color=Color(0xFFF2F5F9),fontSize=28.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-.5).sp)
             Surface(color=MediaSurface,shape=CircleShape){Text(count.toString(),Modifier.padding(horizontal=10.dp,vertical=4.dp),color=MediaMuted,style=MaterialTheme.typography.labelMedium)}
         }
         actions()
@@ -47,7 +47,7 @@ internal fun MediaSearch(value:String,onChange:(String)->Unit,modifier:Modifier=
         leadingIcon={Icon(Icons.Filled.Search,null,tint=MediaMuted,modifier=Modifier.size(22.dp))},
         trailingIcon={if(value.isNotEmpty())IconButton(onClick={onChange("")}){Icon(Icons.Filled.Close,"清除",modifier=Modifier.size(19.dp))}},
         colors=TextFieldDefaults.colors(focusedContainerColor=MediaSurface,unfocusedContainerColor=MediaSurface,
-            focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
+            focusedTextColor=Color.White,unfocusedTextColor=Color.White,cursorColor=MediaAccent,focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,disabledIndicatorColor=Color.Transparent))
 }
 
 @Composable

@@ -30,7 +30,7 @@ internal class ExoTimeline(private val player: ExoPlayer) : PlaybackTimeline {
 }
 
 /** All VLC resources, including the descriptor, are owned by one current page. */
-internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelFileDescriptor? = null) : PlaybackTimeline {
+internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelFileDescriptor? = null, private val loop: Boolean = true) : PlaybackTimeline {
     private val lib = LibVLC(context.applicationContext, arrayListOf("--no-video-title-show"))
     private val player = MediaPlayer(lib)
     private var descriptor: ParcelFileDescriptor? = null
@@ -51,13 +51,15 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
                 val fd = requireNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
                 descriptor = fd
                 Media(lib, fd.fileDescriptor)
+            } else if (uri.scheme in setOf("http","https")) {
+                Media(lib,uri)
             } else {
                 require(uri.scheme == "file")
                 Media(lib, requireNotNull(uri.path))
             }
             try {
                 media.setHWDecoderEnabled(false, false)
-                media.addOption(":input-repeat=-1")
+                if(loop)media.addOption(":input-repeat=-1")
                 player.setMedia(media)
             } finally {
                 media.release()
@@ -90,7 +92,7 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
         }
     }
 
-    fun observe(onReady: () -> Unit, onFailure: () -> Unit, onAspect: (Float) -> Unit) {
+    fun observe(onReady: () -> Unit, onFailure: () -> Unit, onAspect: (Float) -> Unit, onEnded: () -> Unit = {}) {
         if (released) return
         player.setEventListener { event ->
             if (released) return@setEventListener
@@ -108,7 +110,7 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
                     } else if (event.type == MediaPlayer.Event.Vout) onReady()
                 }
                 MediaPlayer.Event.EncounteredError -> { failed = true; onFailure() }
-                MediaPlayer.Event.EndReached -> if (wantedPlaying && !failed) {
+                MediaPlayer.Event.EndReached -> if (!loop) onEnded() else if (wantedPlaying && !failed) {
                     // Most media loop using input-repeat. Restart if the demuxer reports EOF.
                     player.stop()
                     player.play()

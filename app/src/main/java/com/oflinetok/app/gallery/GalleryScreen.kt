@@ -155,7 +155,6 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
         Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()) {
             MediaHeader("图片",shown.size){
                 if(partial)MediaRoundAction(Icons.Filled.LockOpen,"管理图片访问",{accessSheet=true})
-                MediaRoundAction(Icons.Filled.Refresh,"刷新图片",{revision++})
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                 MediaSearch(query,{query=it},Modifier.weight(1f),"搜索图片")
@@ -173,7 +172,7 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                 item { FilterChip(selected = favoriteOnly, onClick = { albumId = null; favoriteOnly = !favoriteOnly }, label = { Text("收藏") }) }
                 items(albums, key = { it.key }) { album ->
                     FilterChip(selected = albumId == album.key && !favoriteOnly, onClick = { albumId = album.key; favoriteOnly = false },
-                        label = { Text("${album.value.first().album}（${album.value.size}）") })
+                        label = { Text("${displayAlbumName(album.value.first().album)}（${album.value.size}）") })
                 }
             }
             if (shown.isEmpty()) {
@@ -194,7 +193,7 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
             }
         }
     }
-    if(accessSheet)MediaAccessSheet(photo=true,onDismiss={accessSheet=false},onRequest={accessSheet=false;launcher.launch(photoPermissions)},onSettings={accessSheet=false;context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",context.packageName,null)))})
+    if(accessSheet)MediaAccessSheet(photo=true,onDismiss={accessSheet=false},onRequest={accessSheet=false;launcher.launch(com.oflinetok.app.ui.mediaPermissions)},onSettings={accessSheet=false;context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.fromParts("package",context.packageName,null)))})
     PhotoFileActions(
         photo = manage,
         initialMode=manageMode,
@@ -312,3 +311,5 @@ internal fun PhotoViewer(
         confirmButton = { TextButton(onClick = { details = false }) { Text("确定") } },
     )
 }
+
+private fun displayAlbumName(name:String):String=when(name.lowercase(java.util.Locale.ROOT)){"camera"->"相机";"screenshots"->"截图";"download","downloads"->"下载";"pictures"->"图片";"dcim"->"相册";else->name}
