@@ -51,7 +51,7 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
                 val fd = requireNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
                 descriptor = fd
                 Media(lib, fd.fileDescriptor)
-            } else if (uri.scheme in setOf("http","https")) {
+            } else if (uri.scheme in setOf("http","https","rtsp","rtsps","rtmp","rtmps")) {
                 Media(lib,uri)
             } else {
                 require(uri.scheme == "file")

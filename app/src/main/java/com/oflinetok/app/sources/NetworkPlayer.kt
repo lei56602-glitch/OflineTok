@@ -158,7 +158,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     val context=LocalContext.current
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
-    var compat by remember(line.url){mutableStateOf(Uri.parse(line.url).lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST)}
+    var compat by remember(line.url){mutableStateOf(Uri.parse(line.url).scheme in setOf("rtsp","rtsps","rtmp","rtmps")||Uri.parse(line.url).lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST)}
     var playing by remember(line.url){mutableStateOf(true)}
     var failed by remember(line.url,compat){mutableStateOf(false)}
     var ready by remember(line.url,compat){mutableStateOf(false)}

@@ -24,18 +24,21 @@ internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
     val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="")
-internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="")
+internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList())
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
     private const val MAX_ITEMS=30000
     fun allowed(url:String):Boolean=runCatching{
         val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https")&&!u.host.isNullOrBlank()&&u.userInfo==null
     }.getOrDefault(false)
+    fun playable(url:String):Boolean=runCatching{
+        val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https","rtsp","rtsps","rtmp","rtmps")&&!u.host.isNullOrBlank()&&u.userInfo==null
+    }.getOrDefault(false)
     private fun resolve(base:String,value:String):String{
         val v=value.trim()
         if(v.isBlank()||v.startsWith("javascript:",true))return ""
-        val result=if(allowed(v))v else runCatching{URL(URL(base),v).toString()}.getOrDefault("")
-        return result.takeIf(::allowed).orEmpty()
+        val result=if(playable(v))v else runCatching{URL(URL(base),v).toString()}.getOrDefault("")
+        return result.takeIf(::playable).orEmpty()
     }
     private fun read(input:InputStream):String=input.use{src->
         val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(64*1024)
@@ -79,6 +82,128 @@ internal object SourceCatalog{
             return directSource(name,response.url,kind?:SourceKind.Video,id)
         return parse(name,url,response.text,kind,id,response.url)
     }
+    // TVBox configurations are catalogues of endpoints, not playable items.
+    // Only declarative HTTP(S) sources are supported; no downloaded code or scripts are executed.
+    fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url):List<MediaSource>{
+        val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
+        val sites=root?.optJSONArray("sites")?:JSONArray()
+        val lives=root?.optJSONArray("lives")?:JSONArray()
+        if(sites.length()==0&&lives.length()==0)return listOf(parse(name,url,text,kind,id,base))
+        val result=mutableListOf<MediaSource>()
+        val errors=mutableListOf<String>()
+        for(i in 0 until minOf(sites.length(),100)){
+            val site=sites.optJSONObject(i)?:continue
+            val title=site.optString("name").ifBlank{site.optString("key").ifBlank{"站点 ${i+1}"}}
+            val type=site.optInt("type",-1)
+            val api=resolve(base,site.optString("api"))
+            if(!allowed(api)||type !in setOf(-1,0,1)){errors.add(title+"：需要专用插件或接口");continue}
+            val categoryNames=site.optJSONArray("categories")?.let{a->(0 until a.length()).map{a.optString(it)}.filter{it.isNotBlank()}}.orEmpty()
+            val inferred=kind?:classify(title+" "+name+" "+categoryNames.joinToString(" "),SourceKind.Film)
+            val sid=if(sites.length()==1)id else id+":"+site.optString("key").ifBlank{i.toString()}+":"+i
+            runCatching{loadCms(title,api,inferred,sid,categoryNames)}.onSuccess{result.add(it)}.onFailure{errors.add(title+"："+(it.localizedMessage?:"接口不可用"))}
+        }
+        for(i in 0 until minOf(lives.length(),100)){
+            val live=lives.optJSONObject(i)?:continue
+            val title=live.optString("name").ifBlank{"直播 ${i+1}"}
+            val address=resolve(base,live.optString("url"))
+            val sid=id+":live:"+i
+            runCatching{
+                require(playable(address)){"没有有效的直播列表地址"}
+                val imported=if(!allowed(address)||direct(address))directSource(title,address,kind?:SourceKind.Live,sid)
+                    else {val response=fetch(address);if(response.type.startsWith("video/"))directSource(title,response.url,kind?:SourceKind.Live,sid)
+                        else parse(title,address,response.text,kind?:SourceKind.Live,sid,response.url)}
+                imported
+            }.onSuccess{result.add(it)}.onFailure{errors.add(title+"："+(it.localizedMessage?:"直播源不可用"))}
+        }
+        require(result.isNotEmpty()){if(errors.isEmpty())"配置未包含支持的 HTTP(S) 站点"else errors.take(4).joinToString("\n")}
+        return result
+    }
+    fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString()):List<MediaSource>{
+        require(playable(url)){"请输入有效的网络播放地址"}
+        if(!allowed(url)||direct(url))return listOf(directSource(name,url,kind?:if(!allowed(url))SourceKind.Live else SourceKind.Video,id))
+        val response=fetch(url)
+        if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl")||response.text.isBlank())
+            return listOf(directSource(name,response.url,kind?:SourceKind.Video,id))
+        val root=runCatching{JSONObject(response.text)}.getOrNull()
+        if(root?.has("sites")==true||root?.has("lives")==true)return importSources(name,url,response.text,kind,id,response.url)
+        if(root?.has("list")==true&&(root.has("pagecount")||root.has("class")||root.optJSONArray("list")?.optJSONObject(0)?.has("vod_id")==true)){
+            return listOf(loadCms(name,url,kind?:classify(name,SourceKind.Film),id))
+        }
+        if(response.text.contains("<rss",true)&&response.text.contains("<video",true))return listOf(loadCms(name,url,kind?:SourceKind.Film,id))
+        return listOf(parse(name,url,response.text,kind,id,response.url))
+    }
+    private fun cmsUrl(url:String,action:String,page:Int=1,category:String?=null,query:String?=null,ids:String?=null):String{
+        val old=Uri.parse(url)
+        val b=old.buildUpon().clearQuery()
+        old.queryParameterNames.filterNot{it in setOf("ac","ids","pg","wd")||(it=="t"&&category!=null)}.forEach{k->old.getQueryParameters(k).forEach{b.appendQueryParameter(k,it)}}
+        b.appendQueryParameter("ac",action)
+        if(ids!=null)b.appendQueryParameter("ids",ids)else b.appendQueryParameter("pg",page.toString())
+        if(!category.isNullOrBlank())b.appendQueryParameter("t",category)
+        if(!query.isNullOrBlank())b.appendQueryParameter("wd",query)
+        return b.build().toString()
+    }
+    private fun xmlCms(text:String):JSONObject{
+        val parser=android.util.Xml.newPullParser()
+        parser.setInput(java.io.StringReader(text))
+        val rows=JSONArray();val categories=JSONArray();val root=JSONObject().put("list",rows).put("class",categories)
+        var event=parser.eventType
+        while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){
+            if(event==org.xmlpull.v1.XmlPullParser.START_TAG){
+                when(parser.name){
+                    "list"->{root.put("page",parser.getAttributeValue(null,"page")?:"1");root.put("pagecount",parser.getAttributeValue(null,"pagecount")?:"1")}
+                    "ty"->{val id=parser.getAttributeValue(null,"id").orEmpty();categories.put(JSONObject().put("type_id",id).put("type_name",parser.nextText()))}
+                    "video"->{
+                        val row=JSONObject();val depth=parser.depth;var e=parser.next()
+                        val from=mutableListOf<String>();val urls=mutableListOf<String>()
+                        while(e!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT&&!(e==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.depth==depth)){
+                            if(e==org.xmlpull.v1.XmlPullParser.START_TAG){
+                                val field=when(parser.name){"id"->"vod_id";"name"->"vod_name";"type"->"type_name";"pic"->"vod_pic";"des"->"vod_content";else->null}
+                                if(field!=null)row.put(field,parser.nextText())
+                                else if(parser.name=="dd"){from.add(parser.getAttributeValue(null,"flag").orEmpty());urls.add(parser.nextText())}
+                            }
+                            e=parser.next()
+                        }
+                        row.put("vod_play_from",from.joinToString("\$\$\$"));row.put("vod_play_url",urls.joinToString("\$\$\$"));rows.put(row)
+                    }
+                }
+            }
+            event=parser.next()
+        }
+        return root
+    }
+    private fun cmsJson(text:String):JSONObject=if(text.trimStart().startsWith("<"))xmlCms(text)else JSONObject(text)
+    private fun loadCms(name:String,url:String,kind:SourceKind,id:String,names:List<String> = emptyList()):MediaSource{
+        val response=fetch(cmsUrl(url,"list"))
+        val json=cmsJson(response.text)
+        val parsed=hydrate(parse(name,url,json.toString(),kind,id,response.url))
+        val cats=json.optJSONArray("class")?:JSONArray()
+        val categories=(0 until cats.length()).mapNotNull{i->cats.optJSONObject(i)?.let{c->
+            val label=c.optString("type_name");val key=c.optString("type_id");if(label.isBlank()||key.isBlank())null else label to key
+        }}.toMap()
+        return parsed.copy(cms=true,page=json.optInt("page",1).coerceAtLeast(1),pageCount=json.optInt("pagecount",1).coerceAtLeast(1),
+            categories=categories,categoryNames=names)
+    }
+    fun page(source:MediaSource,page:Int,group:String="",query:String=""):MediaSource{
+        require(source.cms&&allowed(source.url))
+        val category=source.categories[group]
+        val response=fetch(cmsUrl(source.url,"list",page,category,query=query))
+        val json=cmsJson(response.text)
+        val list=json.optJSONArray("list")?:json.optJSONArray("items")?:JSONArray()
+        if(list.length()==0)return source.copy(items=emptyList(),page=page,pageCount=page)
+        val parsed=hydrate(parse(source.name,source.url,json.toString(),source.kind,source.id,response.url))
+        return source.copy(items=parsed.items,page=json.optInt("page",page).coerceAtLeast(1),pageCount=json.optInt("pagecount",page).coerceAtLeast(page))
+    }
+    private fun hydrate(source:MediaSource):MediaSource{
+        val ids=source.items.filter{it.cover.isBlank()&&it.remoteId.isNotBlank()}.map{it.remoteId}.distinct()
+        if(ids.isEmpty())return source
+        val enriched=ids.chunked(20).flatMap{part->
+            runCatching{
+                val response=fetch(cmsUrl(source.url,"detail",ids=part.joinToString(",")))
+                parse(source.name,source.url,cmsJson(response.text).toString(),source.kind,source.id,response.url).items
+            }.getOrDefault(emptyList())
+        }.associateBy{it.remoteId}
+        return source.copy(items=source.items.map{old->enriched[old.remoteId]?.let{new->old.copy(cover=new.cover.ifBlank{old.cover},description=new.description.ifBlank{old.description},category=new.category.ifBlank{old.category},episodes=new.episodes.ifEmpty{old.episodes})}?:old})
+    }
     private fun directSource(name:String,url:String,kind:SourceKind,id:String):MediaSource{
         val title=name.ifBlank{Uri.parse(url).lastPathSegment?:"网络视频"}
         return MediaSource(id,title,url,kind,listOf(SourceMedia("0",title,kind=kind,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",url)))))))
@@ -115,7 +240,22 @@ internal object SourceCatalog{
                     else->null
                 }
             }
-        }else if(clean.startsWith("#EXTM3U",true)){
+        }else if(clean.startsWith("[playlist]",true)){
+            val fields=clean.lineSequence().mapNotNull{line->val eq=line.indexOf('=');if(eq>0)line.substring(0,eq).trim().lowercase() to line.substring(eq+1).trim() else null}.toMap()
+            items=fields.entries.filter{it.key.matches(Regex("file[0-9]+"))}.sortedBy{it.key.removePrefix("file").toIntOrNull()?:0}.mapNotNull{(key,value)->
+                val u=resolve(base,value);val number=key.removePrefix("file")
+                if(u.isBlank())null else SourceMedia(number,fields["title"+number]?:Uri.parse(u).lastPathSegment?:"视频",kind=forced?:SourceKind.Video,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u)))))
+            }
+        }else if(clean.contains("<playlist",true)&&clean.contains("<trackList",true)){
+            val parser=android.util.Xml.newPullParser();parser.setInput(java.io.StringReader(clean))
+            val rows=mutableListOf<SourceMedia>();var title="";var address="";var event=parser.eventType
+            while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){
+                if(event==org.xmlpull.v1.XmlPullParser.START_TAG)when(parser.name){"track"->{title="";address=""};"title"->title=parser.nextText();"location"->address=resolve(base,parser.nextText())}
+                if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="track"&&address.isNotBlank())rows.add(SourceMedia(rows.size.toString(),title.ifBlank{"视频"},kind=forced?:SourceKind.Video,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",address))))))
+                event=parser.next()
+            }
+            items=rows
+        }else if(clean.startsWith("#EXTM3U",true)||clean.lineSequence().any{it.startsWith("#EXTINF:",true)}){
             // A media/master HLS manifest is one stream, never a list of video segments.
             if(clean.lineSequence().any{it.startsWith("#EXT-X-TARGETDURATION")||it.startsWith("#EXT-X-STREAM-INF")||it.startsWith("#EXT-X-MEDIA-SEQUENCE")}){
                 require(allowed(base)){"本地 HLS 分段清单需要网络地址"}
@@ -155,7 +295,7 @@ internal object SourceCatalog{
                 val comma=l.indexOf(',')
                 val title=if(comma>0)l.substring(0,comma).trim()else ""
                 val u=resolve(base,if(comma>0)l.substring(comma+1)else l)
-                if(u.isNotBlank()&&(allowed(l)||comma>0)){
+                if(u.isNotBlank()&&(playable(l)||comma>0)){
                     val k=forced?:classify(category+" "+title,if(category.isNotBlank())SourceKind.Live else SourceKind.Video)
                     rows.add(SourceMedia(rows.size.toString(),title.ifBlank{Uri.parse(u).lastPathSegment?:"视频"},category=category,kind=k,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u))))))
                 }
@@ -174,7 +314,7 @@ internal object SourceCatalog{
         val explicit=SourceKind.parse(first(o,"kind","type","mediaType"))
         val k=forced?:explicit?:classify(group+" "+title,if(o.has("vod_name"))SourceKind.Film else fallback)
         val episodes=mutableListOf<SourceEpisode>()
-        val arr=o.optJSONArray("episodes")?:o.optJSONArray("playlist")
+        val arr=o.optJSONArray("episodes")?:o.optJSONArray("playlist")?:o.optJSONArray("streams")
         if(arr!=null)for(j in 0 until arr.length()){
             val ep=arr.opt(j)
             val label=if(ep is JSONObject)first(ep,"title","name","episode").ifBlank{"第 ${j+1} 集"}else"第 ${j+1} 集"
@@ -205,12 +345,12 @@ internal object SourceCatalog{
             episodes.addAll(grouped.map{SourceEpisode(it.key,it.value)})
         }
         if(episodes.isEmpty()){
-            val u=resolve(base,first(o,"url","playUrl","play_url","src","stream"))
+            val u=resolve(base,first(o,"url","playUrl","play_url","src","stream","play","address","videoUrl"))
             if(u.isNotBlank())episodes.add(SourceEpisode("播放",listOf(SourceLine("默认线路",u))))
         }
         val remote=first(o,"vod_id")
         if(episodes.isEmpty()&&remote.isBlank())return null
-        return SourceMedia(i.toString(),title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,first(o,"tvg-id","tvg_id","channelId"))
+        return SourceMedia(remote.ifBlank{i.toString()},title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,first(o,"tvg-id","tvg_id","channelId"))
     }
     fun programmeGuide(url:String,channelId:String,title:String):List<String>{
         if(!allowed(url))return emptyList()
@@ -263,13 +403,13 @@ internal object SourceCatalog{
         old.queryParameterNames.filterNot{it in setOf("ac","ids","pg","wd")}.forEach{k->old.getQueryParameters(k).forEach{builder.appendQueryParameter(k,it)}}
         val url=builder.appendQueryParameter("ac","detail").appendQueryParameter("ids",item.remoteId).build().toString()
         val response=fetch(url)
-        val detail=parse(source.name,source.url,response.text,item.kind,source.id,response.url).items.first()
+        val detail=parse(source.name,source.url,cmsJson(response.text).toString(),item.kind,source.id,response.url).items.first()
         require(detail.episodes.isNotEmpty()){"接口未返回直接可播放的剧集"}
         return detail.copy(id=item.id,remoteId=item.remoteId,cover=detail.cover.ifBlank{item.cover})
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
-        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("items",JSONArray().apply{
+        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("items",JSONArray().apply{
             s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
@@ -287,7 +427,7 @@ internal object SourceCatalog{
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
                 },i.optString("remoteId"),i.optString("channelId"))
-            },s.optString("epg"))
+            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty())
         }
     }.getOrDefault(emptyList())
 }
