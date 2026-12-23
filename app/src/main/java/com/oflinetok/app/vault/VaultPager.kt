@@ -15,7 +15,7 @@ internal fun VaultPager(entries:List<VaultEntry>,opened:String,store:VaultStore,
     val current=entries.getOrNull(pager.settledPage)
     val callback by rememberUpdatedState(onPage)
     LaunchedEffect(current?.id){current?.let(callback)}
-    val page:@Composable(Int)->Unit={index->
+    val page: @Composable (Int) -> Unit = {index->
         entries.getOrNull(index)?.let{entry->
             if(index==pager.settledPage) key(entry.id){VaultPreview(store,secret,entry,Modifier.fillMaxSize())}
             else VaultCover(VaultTile("vault:"+entry.id,entry.name,entry.photo,entry=entry),store,secret,cache,Modifier.fillMaxSize())
