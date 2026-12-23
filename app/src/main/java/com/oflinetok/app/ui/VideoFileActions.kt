@@ -1,6 +1,10 @@
 package com.oflinetok.app.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.text.selection.SelectionContainer
+import com.oflinetok.app.data.videoAbsolutePath
 import android.app.RecoverableSecurityException
 import android.content.ContentValues
 import android.content.Context
@@ -130,7 +134,7 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
         }
     }
     fun start(op: FileOperation) {
-        if (busy) return
+        if (busy || op.video.externalReadOnly) return
         busy = true
         selected = null
         scope.launch {
@@ -151,16 +155,47 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
     }) { content() }
 
     selected?.let { video ->
+        var absolute by remember(video.uri, video.fileName) { mutableStateOf(video.absolutePath ?: if (video.uri.scheme == "file") video.uri.path else null) }
+        LaunchedEffect(video.uri, video.fileName) {
+            absolute = withContext(Dispatchers.IO) { videoAbsolutePath(context, video) }
+        }
+        val relative = video.path.trim('/').takeIf { it.isNotEmpty() }?.let { "$it/${video.fileName}" }
+        val location = absolute ?: relative ?: video.uri.toString()
+        fun copyLocation() {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            clipboard?.setPrimaryClip(ClipData.newPlainText("视频路径", location))
+            message = "已复制文件位置"
+        }
         when (mode) {
             "menu" -> AlertDialog(
                 onDismissRequest = { selected = null },
                 title = { Text("管理视频") },
-                text = { Text(video.fileName) },
-                confirmButton = { TextButton(onClick = { mode = "rename" }) { Text("重命名") } },
-                dismissButton = {
-                    TextButton(onClick = { mode = "delete" }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
-                    TextButton(onClick = { selected = null }) { Text("取消") }
+                text = {
+                    Column {
+                        Text(video.fileName)
+                        TextButton(onClick = { mode = "path" }) { Text("查看详细路径") }
+                        if (video.externalReadOnly) Text("外部文件仅获得播放授权，修改请在文件管理器中操作。")
+                        else {
+                            TextButton(onClick = { mode = "rename" }) { Text("重命名") }
+                            TextButton(onClick = { mode = "delete" }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
                 },
+                confirmButton = { TextButton(onClick = { selected = null }) { Text("关闭") } },
+            )
+            "path" -> AlertDialog(
+                onDismissRequest = { mode = "menu" },
+                title = { Text("视频详细路径") },
+                text = {
+                    Column {
+                        Text("文件名称：${video.fileName}")
+                        Text(if (absolute != null) "完整存储路径：" else if (relative != null) "相对存储路径：" else "文件访问地址（URI）：")
+                        SelectionContainer { Text(location) }
+                        if (absolute == null) Text("Android 未提供此文件的完整物理路径。")
+                    }
+                },
+                confirmButton = { TextButton(onClick = { copyLocation(); selected = null }) { Text("复制路径") } },
+                dismissButton = { TextButton(onClick = { mode = "menu" }) { Text("返回") } },
             )
             "rename" -> {
                 val suffix = video.fileName.substringAfterLast('.', "").takeIf { video.fileName.contains('.') && it.isNotEmpty() }

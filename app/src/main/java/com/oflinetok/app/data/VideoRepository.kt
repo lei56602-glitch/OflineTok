@@ -82,6 +82,7 @@ class VideoRepository(private val context: Context) {
                     fileName = fileName,
                     path = if (relCol >= 0) cursor.getString(relCol).orEmpty() else relativeDir(absolute),
                     size = cursor.getLong(sizeCol),
+                    absolutePath = absolute,
                 )
                 videos += Indexed(item, absolute)
             }
@@ -120,6 +121,7 @@ class VideoRepository(private val context: Context) {
         fileName = f.name,
         path = relDir,
         size = size,
+        absolutePath = f.absolutePath,
     )
 
     private fun relativeDir(absolute: String?): String {

@@ -262,6 +262,7 @@ private fun HomeTab(label: String, selected: Boolean, onClick: () -> Unit, dropd
 fun OpenedFeed(
     vm: AppViewModel, request: FeedRequest, controlsVisible: Boolean, landscape: Boolean,
     onToggleControls: () -> Unit, onToggleLandscape: () -> Unit,
+    onBack: () -> Unit = vm::closeFeed,
 ) {
     Box(
         Modifier
@@ -279,7 +280,7 @@ fun OpenedFeed(
                 showHidden = request.showHidden,
                 onPageSettled = { _, _ -> },
             ) {
-                IconButton(onClick = vm::closeFeed, modifier = Modifier.align(Alignment.CenterStart)) {
+                IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
                 }
                 Text(

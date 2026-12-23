@@ -42,6 +42,7 @@ data class FeedRequest(
     val items: List<VideoItem>,
     val startIndex: Int,
     val showHidden: Boolean = false,
+    val external: Boolean = false,
 )
 
 /** An extra copy of a video that is hidden because [original] is already shown. */
@@ -426,9 +427,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         items: List<VideoItem>,
         startIndex: Int,
         showHidden: Boolean = false,
+        external: Boolean = false,
     ) {
         if (items.isEmpty()) return
-        _openedFeed.value = FeedRequest(title, items, startIndex.coerceIn(items.indices), showHidden)
+        _openedFeed.value = FeedRequest(title, items, startIndex.coerceIn(items.indices), showHidden, external)
     }
 
     /** Called only after Android or the filesystem has confirmed the operation. */
@@ -440,7 +442,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 Uri.fromFile(java.io.File(oldFile.parentFile, name))
             } else old.uri
             val id = if (newUri.scheme == "file") VideoRepository.stableId(requireNotNull(newUri.path)) else old.id
-            old.copy(id = id, uri = newUri, name = name.substringBeforeLast('.'), fileName = name)
+            old.copy(id = id, uri = newUri, name = name.substringBeforeLast('.'), fileName = name,
+                absolutePath = old.absolutePath?.let { java.io.File(java.io.File(it).parentFile, name).absolutePath })
         }
         val previous = _meta.value[old.id]
         _meta.update { map ->

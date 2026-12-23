@@ -12,8 +12,8 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
-        versionName = "2.4"
+        versionCode = 16
+        versionName = "2.5"
 
         // ONNX Runtime ships native code per CPU type; phones only need the ARM ones.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }

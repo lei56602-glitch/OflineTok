@@ -1,6 +1,10 @@
 package com.oflinetok.app.ui
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.oflinetok.app.data.ExternalVideoRequest
+import com.oflinetok.app.data.readExternalVideo
 import android.app.Activity
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
@@ -69,10 +73,15 @@ private enum class Tab(val label: String, val selected: ImageVector, val unselec
 }
 
 @Composable
-fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = viewModel()) {
+fun OflineTokRoot(
+    vm: AppViewModel = viewModel(),
+    updates: UpdateViewModel = viewModel(),
+    externalRequest: ExternalVideoRequest? = null,
+    onCloseExternal: () -> Unit = {},
+) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { updates.autoCheck() }
-    if (updates.dialogOpen.collectAsStateWithLifecycle().value) UpdateDialog(updates)
+    LaunchedEffect(externalRequest) { if (externalRequest == null) updates.autoCheck() }
+    if (updates.dialogOpen.collectAsStateWithLifecycle().value && externalRequest == null) UpdateDialog(updates)
     var permitted by remember { mutableStateOf(hasVideoPermission(context)) }
     var partialOnly by remember { mutableStateOf(hasPartialAccessOnly(context)) }
 
@@ -131,6 +140,17 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
 
     val openedFeed by vm.openedFeed.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
+    var externalError by remember(externalRequest) { mutableStateOf(false) }
+    LaunchedEffect(externalRequest) {
+        val request = externalRequest ?: return@LaunchedEffect
+        tab = Tab.Videos
+        val item = withContext(Dispatchers.IO) { readExternalVideo(context, request) }
+        if (item == null) { externalError = true; return@LaunchedEffect }
+        val known = vm.videos.value.firstOrNull { it.uri == item.uri || (item.absolutePath != null && it.absolutePath == item.absolutePath) }
+        // Preserve the incoming granted URI, even if the gallery has another URI for the same file.
+        val video = if (known != null && known.uri == item.uri) known else item
+        vm.openFeed("外部视频", listOf(video), 0, showHidden = true, external = true)
+    }
 
     var photoViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
@@ -166,11 +186,16 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         onDispose { if (immersive) controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
     val toggleLandscape: () -> Unit = { setLandscapeMode(!landscape) }
-    BackHandler(enabled = landscape || controlsHidden || openedFeed != null || tab != Tab.Home) {
+    val closePlayback: () -> Unit = {
+        if (landscape) setLandscapeMode(false)
+        vm.closeFeed()
+        if (externalRequest != null) onCloseExternal()
+    }
+    BackHandler(enabled = landscape || controlsHidden || openedFeed != null || tab != Tab.Home || externalRequest != null) {
         when {
             landscape -> setLandscapeMode(false)
             controlsHidden -> controlsHidden = false
-            openedFeed != null -> vm.closeFeed()
+            openedFeed != null || externalRequest != null -> closePlayback()
             else -> tab = Tab.Home
         }
     }
@@ -180,7 +205,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         Scaffold(
             containerColor = Color.Black,
             bottomBar = {
-                if (!immersive) NavigationBar(containerColor = Color.Black) {
+                if (!immersive && externalRequest == null) NavigationBar(containerColor = Color.Black) {
                     Tab.entries.forEach { t ->
                         NavigationBarItem(
                             selected = tab == t,
@@ -203,7 +228,11 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
             },
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
-                if (tab != Tab.Photos && !permitted) {
+                if (externalRequest != null) {
+                    if (!externalError && openedFeed == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("正在打开视频…")
+                    }
+                } else if (tab != Tab.Photos && !permitted) {
                     PermissionScreen(onRequest = { launcher.launch(videoPermissions) })
                 } else when (tab) {
                     Tab.Home -> HomeFeed(
@@ -225,13 +254,20 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
             }
         }
 
-        if (tab != Tab.Photos && permitted) openedFeed?.let { request ->
+        if ((tab != Tab.Photos && permitted) || externalRequest != null) openedFeed?.let { request ->
             OpenedFeed(
                 vm, request, controlsVisible = !controlsHidden, landscape = landscape,
                 onToggleControls = { controlsHidden = !controlsHidden },
                 onToggleLandscape = toggleLandscape,
+                onBack = closePlayback,
             )
         }
+        if (externalError) AlertDialog(
+            onDismissRequest = closePlayback,
+            title = { Text("无法打开视频") },
+            text = { Text("文件不可访问，或不是受支持的视频类型。请从文件管理器重新打开。") },
+            confirmButton = { TextButton(onClick = closePlayback) { Text("返回") } },
+        )
     }
     }
 }

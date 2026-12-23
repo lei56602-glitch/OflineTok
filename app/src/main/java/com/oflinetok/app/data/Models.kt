@@ -15,6 +15,8 @@ data class VideoItem(
     val path: String,
     val size: Long,
     val dateModified: Long = dateAdded,
+    val absolutePath: String? = null,
+    val externalReadOnly: Boolean = false,
 )
 
 data class VideoMeta(
