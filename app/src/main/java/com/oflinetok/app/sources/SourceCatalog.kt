@@ -86,6 +86,29 @@ internal object SourceCatalog{
     // Only declarative HTTP(S) sources are supported; no downloaded code or scripts are executed.
     fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url):List<MediaSource>{
         val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
+        val pluginManifest=root?.let{SourcePluginManifest.inspect(it,base)}
+        if(pluginManifest!=null){
+            require(pluginManifest.adapters.isNotEmpty()){
+                "检测到 ${pluginManifest.total} 个外部插件配置。当前支持 xiaoli.source-adapter.v1 声明式接口；该文件需要其他软件的专用插件运行引擎，不能直接导入。"
+            }
+            val imported=pluginManifest.adapters.mapIndexedNotNull{index,adapter->
+                val sid=if(pluginManifest.adapters.size==1)id else id+":adapter:"+index
+                val inferred=kind?:SourceKind.parse(adapter.kind)?:classify(adapter.name+" "+name,SourceKind.Video)
+                runCatching{
+                    when(adapter.format){
+                        SourcePluginManifest.Format.CMS_JSON,SourcePluginManifest.Format.CMS_XML->
+                            loadCms(adapter.name,adapter.endpoint,inferred,sid,adapter.categories)
+                        SourcePluginManifest.Format.DIRECT->directSource(adapter.name,adapter.endpoint,inferred,sid)
+                        SourcePluginManifest.Format.PLAYLIST,SourcePluginManifest.Format.MEDIA_JSON->{
+                            val response=fetch(adapter.endpoint)
+                            parse(adapter.name,adapter.endpoint,response.text,inferred,sid,response.url)
+                        }
+                    }
+                }.getOrNull()
+            }
+            require(imported.isNotEmpty()){ "插件声明已识别，但媒体接口没有返回可用数据。" }
+            return imported
+        }
         val sites=root?.optJSONArray("sites")?:JSONArray()
         val lives=root?.optJSONArray("lives")?:JSONArray()
         if(sites.length()==0&&lives.length()==0)return listOf(parse(name,url,text,kind,id,base))
@@ -120,12 +143,14 @@ internal object SourceCatalog{
     }
     fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString()):List<MediaSource>{
         require(playable(url)){"请输入有效的网络播放地址"}
+        val suffix=Uri.parse(url).lastPathSegment.orEmpty().substringAfterLast('.').lowercase()
+        require(suffix !in setOf("js","mjs","cjs","jar","dex","apk","so","wasm")){"这是外部程序或插件脚本，不是媒体地址。请使用声明式媒体 API 或播放列表。"}
         if(!allowed(url)||direct(url))return listOf(directSource(name,url,kind?:if(!allowed(url))SourceKind.Live else SourceKind.Video,id))
         val response=fetch(url)
         if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl")||response.text.isBlank())
             return listOf(directSource(name,response.url,kind?:SourceKind.Video,id))
         val root=runCatching{JSONObject(response.text)}.getOrNull()
-        if(root?.has("sites")==true||root?.has("lives")==true)return importSources(name,url,response.text,kind,id,response.url)
+        if(root?.has("sites")==true||root?.has("lives")==true||root?.has("plugins")==true)return importSources(name,url,response.text,kind,id,response.url)
         if(root?.has("list")==true&&(root.has("pagecount")||root.has("class")||root.optJSONArray("list")?.optJSONObject(0)?.has("vod_id")==true)){
             return listOf(loadCms(name,url,kind?:classify(name,SourceKind.Film),id))
         }
@@ -220,6 +245,8 @@ internal object SourceCatalog{
     fun parse(name:String,url:String,text:String,forced:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url):MediaSource{
         val clean=text.trim().removePrefix("\uFEFF")
         require(clean.isNotEmpty()){"播放源为空"}
+        require(!clean.startsWith("<!DOCTYPE html",true)&&!clean.startsWith("<html",true)){"该地址返回网页而非媒体列表。请提供实际媒体 API 或播放列表。"}
+        require(!clean.startsWith("function ")&&!clean.startsWith("const ")&&!clean.startsWith("import ")&&!clean.startsWith("export ")){"该文件是脚本，不是声明式播放源。"}
         val items:List<SourceMedia>
         var epg=""
         if(clean.startsWith("{")||clean.startsWith("[")){
