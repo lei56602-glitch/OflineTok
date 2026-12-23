@@ -1,6 +1,11 @@
 package com.oflinetok.app.gallery
 
 import android.app.Activity
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import com.oflinetok.app.vault.LocalVaultImport
+import com.oflinetok.app.vault.ImportSource
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -27,6 +32,7 @@ internal fun PhotoFileActions(
     onChanged: (GalleryPhoto, String?) -> Unit,
 ) {
     val context = LocalContext.current
+    val shortcut = LocalVaultImport.current
     val scope = rememberCoroutineScope()
     val dismiss by rememberUpdatedState(onDismiss)
     val changed by rememberUpdatedState(onChanged)
@@ -78,7 +84,7 @@ internal fun PhotoFileActions(
         when (mode) {
             "menu" -> AlertDialog(
                 onDismissRequest = dismiss,
-                title = { Text("管理图片") }, text = { Column { Text(photo.name);TextButton(onClick={mode="path"}){Text("查看详细路径")} } },
+                title = { Text("管理图片") }, text = { Column { Text(photo.name,modifier=Modifier.pointerInput(photo.uri){detectTapGestures(onLongPress={dismiss();shortcut(ImportSource(photo.uri,photo.name,photo.mimeType))})});TextButton(onClick={mode="path"}){Text("查看详细路径")} } },
                 confirmButton = { TextButton(onClick = { mode = "rename" }) { Text("重命名") } },
                 dismissButton = {
                     TextButton(onClick = { mode = "delete" }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }

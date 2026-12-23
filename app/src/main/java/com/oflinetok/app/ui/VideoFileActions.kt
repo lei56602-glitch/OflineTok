@@ -1,6 +1,11 @@
 package com.oflinetok.app.ui
 
 import android.app.Activity
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import com.oflinetok.app.vault.LocalVaultImport
+import com.oflinetok.app.vault.videoImportSource
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -100,6 +105,7 @@ internal val LocalBatchVideoRefresh = staticCompositionLocalOf<()->Unit>{ {} }
 @Composable
 internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit) {
     val context = LocalContext.current
+    val shortcut = LocalVaultImport.current
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf<VideoItem?>(null) }
     var mode by remember { mutableStateOf("menu") }
@@ -175,7 +181,7 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
                 title = { Text("管理视频") },
                 text = {
                     Column {
-                        Text(video.fileName)
+                        Text(video.fileName,modifier=Modifier.pointerInput(video.uri){detectTapGestures(onLongPress={if(!video.externalReadOnly){selected=null;shortcut(videoImportSource(video))}})})
                         TextButton(onClick = { mode = "path" }) { Text("查看详细路径") }
                         if (video.externalReadOnly) Text("外部文件仅获得播放授权，修改请在文件管理器中操作。")
                         else {

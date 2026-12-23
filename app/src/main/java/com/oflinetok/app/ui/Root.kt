@@ -2,6 +2,10 @@ package com.oflinetok.app.ui
 
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.CompositionLocalProvider
+import com.oflinetok.app.vault.VaultHost
+import com.oflinetok.app.vault.ImportSource
+import com.oflinetok.app.vault.LocalVaultImport
 import kotlinx.coroutines.withContext
 import com.oflinetok.app.data.ExternalVideoRequest
 import com.oflinetok.app.data.readExternalVideo
@@ -155,6 +159,8 @@ fun OflineTokRoot(
         vm.openFeed("外部视频", listOf(video), 0, showHidden = true, external = true)
     }
 
+    var vaultOpen by remember { mutableStateOf(false) }
+    var vaultSource by remember { mutableStateOf<ImportSource?>(null) }
     var photoViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
@@ -203,9 +209,15 @@ fun OflineTokRoot(
         }
     }
 
+    CompositionLocalProvider(LocalVaultImport provides { source ->
+        if (externalRequest == null) {
+            if(landscape) setLandscapeMode(false)
+            vm.closeFeed();vaultSource=source;vaultOpen=true
+        }
+    }) {
     VideoFileActions(vm) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Scaffold(
+        if (!vaultOpen) Scaffold(
             containerColor = Color.Black,
             bottomBar = {
                 if (!immersive && externalRequest == null) NavigationBar(containerColor = Color.Black) {
@@ -252,12 +264,13 @@ fun OflineTokRoot(
                         partialOnly = partialOnly,
                         allFilesAccess = allFiles,
                         onManageAccess = { launcher.launch(videoPermissions) },
+                        onOpenVault = { vaultSource = null; vaultOpen = true },
                     )
                 }
             }
         }
 
-        if ((tab != Tab.Photos && permitted) || externalRequest != null) openedFeed?.let { request ->
+        if (!vaultOpen && ((tab != Tab.Photos && permitted) || externalRequest != null)) openedFeed?.let { request ->
             OpenedFeed(
                 vm, request, controlsVisible = !controlsHidden, landscape = landscape,
                 onToggleControls = { controlsHidden = !controlsHidden },
@@ -265,12 +278,14 @@ fun OflineTokRoot(
                 onBack = closePlayback,
             )
         }
+        VaultHost(vm,vaultOpen,onClose={vaultOpen=false;vaultSource=null},initial=vaultSource)
         if (externalError) AlertDialog(
             onDismissRequest = closePlayback,
             title = { Text("无法打开视频") },
             text = { Text("文件不可访问，或不是受支持的视频类型。请从文件管理器重新打开。") },
             confirmButton = { TextButton(onClick = closePlayback) { Text("返回") } },
         )
+    }
     }
     }
 }

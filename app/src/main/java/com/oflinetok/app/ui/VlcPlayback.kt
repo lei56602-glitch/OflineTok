@@ -30,7 +30,7 @@ internal class ExoTimeline(private val player: ExoPlayer) : PlaybackTimeline {
 }
 
 /** All VLC resources, including the descriptor, are owned by one current page. */
-internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
+internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelFileDescriptor? = null) : PlaybackTimeline {
     private val lib = LibVLC(context.applicationContext, arrayListOf("--no-video-title-show"))
     private val player = MediaPlayer(lib)
     private var descriptor: ParcelFileDescriptor? = null
@@ -44,7 +44,10 @@ internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
 
     init {
         try {
-            val media = if (uri.scheme == "content") {
+            val media = if (secureDescriptor != null) {
+                descriptor = secureDescriptor
+                Media(lib, secureDescriptor.fileDescriptor)
+            } else if (uri.scheme == "content") {
                 val fd = requireNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
                 descriptor = fd
                 Media(lib, fd.fileDescriptor)

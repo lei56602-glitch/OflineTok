@@ -2,7 +2,6 @@ package com.oflinetok.app.ui
 
 import android.content.Context
 import android.os.SystemClock
-import com.oflinetok.app.vault.VaultHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -64,13 +63,11 @@ fun LibraryScreen(
     partialOnly: Boolean,
     allFilesAccess: Boolean,
     onManageAccess: () -> Unit,
+    onOpenVault: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    var showVault by remember { mutableStateOf(false) }
     var tapCount by remember { mutableIntStateOf(0) }
     var lastTap by remember { mutableStateOf(0L) }
-    VaultHost(vm, showVault, onClose = { showVault = false })
-    if (showVault) return
     val uiPrefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
     var hideScanCard by remember { mutableStateOf(uiPrefs.getBoolean("hideScanCard", false)) }
     var showHelp by remember { mutableStateOf(false) }
@@ -114,7 +111,7 @@ fun LibraryScreen(
                     val now = SystemClock.elapsedRealtime()
                     tapCount = if (now - lastTap <= 1600L) tapCount + 1 else 1
                     lastTap = now
-                    if (tapCount >= 5) { tapCount = 0; showVault = true }
+                    if (tapCount >= 5) { tapCount = 0; onOpenVault() }
                 },
             )
             Box(Modifier.align(Alignment.CenterEnd)) {

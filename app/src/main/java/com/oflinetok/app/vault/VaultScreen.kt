@@ -4,6 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.net.Uri
+import android.os.CancellationSignal
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import android.widget.Toast
@@ -38,10 +41,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class ImportSource(val uri:Uri,val name:String,val mime:String,val video:VideoItem?=null)
+internal data class ImportSource(val uri:Uri,val name:String,val mime:String,val video:VideoItem?=null)
+
+internal val LocalVaultImport = staticCompositionLocalOf<(ImportSource)->Unit> { {} }
+internal fun videoImportSource(video:VideoItem):ImportSource {
+    val ext=video.fileName.substringAfterLast('.',"").lowercase()
+    val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.takeIf{it.startsWith("video/")} ?: "video/x-"+ext.ifBlank{"unknown"}
+    return ImportSource(video.uri,video.fileName,mime,video)
+}
 
 @Composable
-internal fun VaultHost(vm:AppViewModel,visible:Boolean,onClose:()->Unit){
+internal fun VaultHost(vm:AppViewModel,visible:Boolean,onClose:()->Unit,initial:ImportSource?=null){
     val context=LocalContext.current
     val scope=rememberCoroutineScope()
     var pending by remember{mutableStateOf<Pair<ImportSource,Boolean>?>(null)}
@@ -58,7 +68,7 @@ internal fun VaultHost(vm:AppViewModel,visible:Boolean,onClose:()->Unit){
         else if(deleted)finish(source,FileOutcome.Done(null))
         else scope.launch{finish(source,withContext(Dispatchers.IO){performMediaFile(context,source.uri,null,true)})}
     }
-    if(visible)VaultScreen(vm,onClose){source->
+    if(visible)VaultScreen(vm,onClose,initial){source->
         if(pending==null)scope.launch{
             val outcome=withContext(Dispatchers.IO){performMediaFile(context,source.uri,null)}
             if(outcome is FileOutcome.Consent){
@@ -71,9 +81,13 @@ internal fun VaultHost(vm:AppViewModel,visible:Boolean,onClose:()->Unit){
 }
 
 @Composable
-private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,onRemoveOriginal:(ImportSource)->Unit){
+private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,onRemoveOriginal:(ImportSource)->Unit){
     val context=LocalContext.current
     val store=remember{VaultStore(context)}
+    val biometric=remember{VaultBiometrics(context)}
+    var biometricEnrolled by remember{mutableStateOf(biometric.enrolled)}
+    var bioSignal by remember{mutableStateOf<CancellationSignal?>(null)}
+    var bioMaster by remember{mutableStateOf<ByteArray?>(null)}
     val scope=rememberCoroutineScope()
     val activity=remember(context){generateSequence(context){c->(c as? ContextWrapper)?.baseContext?.takeUnless{it===c}}.filterIsInstance<Activity>().firstOrNull()}
     var secret by remember{mutableStateOf<ByteArray?>(null)}
@@ -88,12 +102,14 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,onRemoveOriginal:(Impor
     var importing by remember{mutableStateOf(false)}
     var sources by remember{mutableStateOf<List<ImportSource>>(emptyList())}
     var selected by remember{mutableStateOf<ImportSource?>(null)}
+    var initialHandled by remember{mutableStateOf(false)}
     var verified by remember{mutableStateOf<ImportSource?>(null)}
     var preview by remember{mutableStateOf<VaultEntry?>(null)}
     var delete by remember{mutableStateOf<VaultEntry?>(null)}
     val videos by vm.videos.collectAsStateWithLifecycle()
     val close by rememberUpdatedState(onClose)
     fun lock(){
+        bioSignal?.cancel();bioSignal=null;bioMaster?.fill(0);bioMaster=null
         secret?.fill(0);secret=null;password="";repeat="";listing=VaultListing(emptyList(),0)
         preview=null;selected=null;verified=null;close()
     }
@@ -101,13 +117,29 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,onRemoveOriginal:(Impor
         val window=activity?.window
         val alreadySecure=window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_SECURE)!=0
         window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        onDispose{secret?.fill(0);if(!alreadySecure)window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
+        onDispose{bioSignal?.cancel();bioMaster?.fill(0);secret?.fill(0);if(!alreadySecure)window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){lock()}
     BackHandler{
         if(preview!=null)preview=null else if(importing){importing=false;selected=null}else lock()
     }
+    fun authenticate(enabling:Boolean){
+        val host=activity?:return
+        if(bioSignal!=null||busy)return
+        val signal=CancellationSignal()
+        val master=if(enabling)secret?.copyOf()?:return else null
+        bioSignal=signal;bioMaster=master
+        biometric.authenticate(host,signal,master,onUnlocked={value->
+            if(bioSignal===signal&&!signal.isCanceled){secret=value;configured=true}else value.fill(0)
+        },onComplete={ok,info->
+            master?.fill(0)
+            if(bioSignal===signal){bioSignal=null;bioMaster=null;biometricEnrolled=biometric.enrolled;if(!ok||enabling)message=info}
+        })
+    }
     val key=secret
+    LaunchedEffect(key,initial){
+        if(key!=null&&initial!=null&&!initialHandled){initialHandled=true;photos=initial.mime.startsWith("image/");selected=initial}
+    }
     LaunchedEffect(key,revision){
         if(key!=null){
             val copy=key.copyOf()
@@ -148,6 +180,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,onRemoveOriginal:(Impor
                         busy=false
                     }
                 }){Text(if(busy)"处理中…"else if(configured)"解锁"else"创建")}
+                if(configured&&biometricEnrolled&&biometric.available())TextButton(enabled=!busy&&bioSignal==null,onClick={authenticate(false)}){Text("指纹／生物识别解锁")}
             }
         }else if(preview!=null){
             val item=preview!!
@@ -169,6 +202,9 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,onRemoveOriginal:(Impor
                 FilterChip(selected=!photos,onClick={photos=false;sources=emptyList()},label={Text("视频")})
                 TextButton(enabled=!busy,onClick={importing=!importing;sources=emptyList()}){Text(if(importing)"返回私密列表"else"导入")}
             }
+            if(!importing&&biometric.available())TextButton(enabled=!busy&&bioSignal==null,onClick={
+                if(biometricEnrolled){biometric.disable();biometricEnrolled=false;message="已关闭生物识别解锁"}else authenticate(true)
+            }){Text(if(biometricEnrolled)"关闭生物识别解锁"else"启用生物识别解锁")}
             if(importing){
                 Text("仅导入当前分类。先加密校验，再确认是否移除原件。",style=MaterialTheme.typography.bodySmall)
                 if(photos&&!hasPhotoPermission(context))Text("请先在普通图片模块授权图片访问。")

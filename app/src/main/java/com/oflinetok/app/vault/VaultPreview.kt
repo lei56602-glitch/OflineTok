@@ -13,6 +13,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import com.oflinetok.app.ui.VlcPlayback
+import com.oflinetok.app.ui.VlcSurface
+import com.oflinetok.app.ui.COMPAT_FIRST
+import kotlinx.coroutines.delay
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -80,6 +84,11 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
             else if(failed)Text("图片无法读取") else CircularProgressIndicator()
         }
     }else{
+        var compatibility by remember(entry.id){mutableStateOf(entry.name.substringAfterLast('.').lowercase() in COMPAT_FIRST)}
+        if(compatibility){
+            VaultVlcPreview(store,key,entry,modifier)
+            return
+        }
         val context=LocalContext.current
         val secret=remember(entry.id){key.copyOf()}
         var failed by remember(entry.id){mutableStateOf(false)}
@@ -97,7 +106,44 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
         }
         Box(modifier,contentAlignment=Alignment.Center){
             AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=true}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
-            if(failed)Text("此私密视频编码暂不支持")
+            if(failed)Button(onClick={compatibility=true}){Text("切换兼容解码")}
+        }
+    }
+}
+
+@Composable
+private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier){
+    val context=LocalContext.current
+    val secret=remember(entry.id){key.copyOf()}
+    val playback=remember(entry.id){
+        runCatching{
+            val fd=vaultDescriptor(context,store,secret,entry)
+            try{VlcPlayback(context,Uri.parse("vault://media/"+entry.id),fd)}
+            catch(t:Throwable){runCatching{fd.close()};throw t}
+        }.getOrNull()
+    }
+    var failed by remember(entry.id){mutableStateOf(playback==null)}
+    var playing by remember(entry.id){mutableStateOf(true)}
+    var position by remember(entry.id){mutableLongStateOf(0L)}
+    var duration by remember(entry.id){mutableLongStateOf(0L)}
+    DisposableEffect(playback){
+        playback?.observe(onReady={},onFailure={failed=true},onAspect={})
+        playback?.setPlaying(true)
+        onDispose{playback?.release();secret.fill(0)}
+    }
+    LaunchedEffect(playback){
+        while(playback!=null){position=playback.currentPosition;duration=playback.duration;delay(350)}
+    }
+    Column(modifier){
+        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+            if(playback!=null)VlcSurface(playback,Modifier.fillMaxSize())
+            if(failed)Text("此私密视频暂无法解码")
+        }
+        if(playback!=null&&!failed){
+            Slider(value=if(duration>0L)position.toFloat()/duration else 0f,onValueChange={fraction->
+                if(duration>0L){position=(fraction*duration).toLong();playback.seekTo(position)}
+            },enabled=duration>0L)
+            TextButton(onClick={playing=!playing;playback.setPlaying(playing)}){Text(if(playing)"暂停"else"播放")}
         }
     }
 }
