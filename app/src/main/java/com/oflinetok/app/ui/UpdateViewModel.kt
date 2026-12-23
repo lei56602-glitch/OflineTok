@@ -66,7 +66,7 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         check(silent = true)
     }
 
-    /** The user tapped "Check for updates": always shows the result. */
+    /** The user tapped "检查更新": always shows the result. */
     fun checkNow() {
         if (_state.value is UpdateState.Downloading) {
             _dialogOpen.value = true
@@ -83,7 +83,7 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putLong("lastCheck", System.currentTimeMillis()).apply()
             val info = result.getOrNull()
             _state.value = when {
-                result.isFailure -> UpdateState.Failed("Couldn't reach GitHub. Check your internet connection.")
+                result.isFailure -> UpdateState.Failed("无法连接 GitHub，请检查网络。")
                 info != null && UpdateChecker.isNewer(info.version, currentVersion) -> UpdateState.Available(info)
                 else -> UpdateState.UpToDate
             }
@@ -119,14 +119,14 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
 
         val request = DownloadManager.Request(Uri.parse(info.apkUrl))
             .setTitle("OflineTok ${info.version}")
-            .setDescription("Downloading update")
+            .setDescription("正在下载更新")
             .setMimeType(APK_MIME)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalFilesDir(getApplication(), Environment.DIRECTORY_DOWNLOADS, name)
         val id = try {
             downloads.enqueue(request)
         } catch (e: Exception) {
-            _state.value = UpdateState.Failed("Couldn't start the download.", info)
+            _state.value = UpdateState.Failed("无法开始下载。", info)
             return
         }
 
@@ -146,11 +146,11 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
                     when (status) {
                         DownloadManager.STATUS_SUCCESSFUL -> downloads.getUriForDownloadedFile(id)
                             ?.let { UpdateState.ReadyToInstall(info, it) }
-                            ?: UpdateState.Failed("The download finished but the file is missing.", info)
-                        DownloadManager.STATUS_FAILED -> UpdateState.Failed("The download failed.", info)
+                            ?: UpdateState.Failed("下载完成但未找到文件。", info)
+                        DownloadManager.STATUS_FAILED -> UpdateState.Failed("下载失败。", info)
                         else -> UpdateState.Downloading(info, if (total > 0) done.toFloat() / total else null)
                     }
-                } ?: UpdateState.Failed("The download failed.", info)
+                } ?: UpdateState.Failed("下载失败。", info)
             }
             _state.value = next
             if (next !is UpdateState.Downloading) return
@@ -166,7 +166,7 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
         try {
             context.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
-            Toast.makeText(context, "Couldn't open the installer", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "无法打开安装器", Toast.LENGTH_SHORT).show()
         }
     }
 

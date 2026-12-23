@@ -80,7 +80,7 @@ class BackupManager(private val context: Context) {
             put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER")
         }
         val uri = resolver.insert(MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
-            ?: error("Couldn't create the backup file")
+            ?: error("无法创建备份文件")
         resolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
         prefs.edit().putString("uri", uri.toString()).apply()
     }
@@ -101,7 +101,7 @@ class BackupManager(private val context: Context) {
     fun read(uri: Uri): List<BackupEntry> {
         val text = context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
         val root = JSONObject(text)
-        require(root.optString("app") == "OflineTok") { "This isn't an OflineTok backup file." }
+        require(root.optString("app") == "OflineTok") { "此文件不是有效的视频标签备份。" }
         val videos = root.getJSONArray("videos")
         return (0 until videos.length()).map { i ->
             val o = videos.getJSONObject(i)

@@ -41,23 +41,23 @@ fun HiddenSection(vm: AppViewModel) {
             FilterChip(
                 selected = !showDuplicates,
                 onClick = { showDuplicates = false },
-                label = { Text("Blocked  ${blocked.size}") },
+                label = { Text("已隐藏  ${blocked.size}") },
             )
             FilterChip(
                 selected = showDuplicates,
                 onClick = { showDuplicates = true },
-                label = { Text("Duplicates  ${duplicates.size}") },
+                label = { Text("重复视频  ${duplicates.size}") },
             )
         }
 
         if (!showDuplicates) {
             if (blocked.isEmpty()) {
                 EmptyMessage(
-                    "No blocked videos",
-                    "Videos you hide with ⋮ → \"Don't show this video again\" are listed here.",
+                    "暂无隐藏视频",
+                    "通过更多 → 不再显示此视频隐藏的内容将出现在这里。",
                 )
             } else {
-                Hint("Tap a video to show it again or watch it.")
+                Hint("点击视频可恢复显示或播放。")
                 VideoGrid(videos = blocked, meta = meta, onOpen = { selected = blocked[it] })
             }
         } else {
@@ -67,22 +67,22 @@ fun HiddenSection(vm: AppViewModel) {
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Hide duplicate copies", modifier = Modifier.weight(1f))
+                Text("隐藏重复视频", modifier = Modifier.weight(1f))
                 Switch(checked = hideDuplicates, onCheckedChange = vm::setHideDuplicates)
             }
             Hint(
-                "When the exact same video file is saved more than once (e.g. from Telegram and WhatsApp), " +
-                    "only one copy plays and the extra copies are listed here. Edited or re-compressed " +
-                    "versions are different files and stay visible.",
+                "同一视频文件保存多次时，" +
+                    "仅播放其中一份，其余显示在此处。编辑或重新压缩后的" +
+                    "文件视为不同视频，仍会显示。",
             )
             if (duplicates.isEmpty()) {
-                EmptyMessage("No duplicates found", "Every video in your library is unique.")
+                EmptyMessage("未发现重复视频", "视频库中没有重复文件。")
             } else {
                 val copies = duplicates.map { it.copy }
                 VideoGrid(
                     videos = copies,
                     meta = meta,
-                    onOpen = { index -> vm.openFeed("Duplicates", copies, index, showHidden = true) },
+                    onOpen = { index -> vm.openFeed("重复视频", copies, index, showHidden = true) },
                 )
             }
         }
@@ -91,25 +91,25 @@ fun HiddenSection(vm: AppViewModel) {
     selected?.let { video ->
         AlertDialog(
             onDismissRequest = { selected = null },
-            title = { Text("Hidden video") },
+            title = { Text("隐藏视频") },
             text = {
                 Text(
-                    listOfNotNull(video.name, video.folder?.let { "in $it" }).joinToString("\n"),
+                    listOfNotNull(video.name, video.folder?.let { "位于 $it" }).joinToString("\n"),
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     vm.setBlocked(video.id, false)
                     selected = null
-                }) { Text("Show again") }
+                }) { Text("恢复显示") }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
-                        vm.openFeed("Hidden", blocked, blocked.indexOf(video).coerceAtLeast(0), showHidden = true)
+                        vm.openFeed("隐藏", blocked, blocked.indexOf(video).coerceAtLeast(0), showHidden = true)
                         selected = null
-                    }) { Text("Watch") }
-                    TextButton(onClick = { selected = null }) { Text("Cancel") }
+                    }) { Text("播放") }
+                    TextButton(onClick = { selected = null }) { Text("取消") }
                 }
             },
         )

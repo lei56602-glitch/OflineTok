@@ -99,7 +99,7 @@ class AiViewModel(app: Application) : AndroidViewModel(app) {
                 ensureActive()
                 _state.value = AiState.Failed(
                     e.message?.takeIf { it.length < 120 }
-                        ?: "Download failed. Check your connection and try again.",
+                        ?: "下载失败，请检查网络后重试。",
                 )
             }
         }

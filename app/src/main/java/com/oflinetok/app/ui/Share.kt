@@ -28,8 +28,8 @@ fun shareVideo(context: Context, video: VideoItem) {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     try {
-        context.startActivity(Intent.createChooser(send, "Share video"))
+        context.startActivity(Intent.createChooser(send, "分享视频"))
     } catch (e: ActivityNotFoundException) {
-        Toast.makeText(context, "No app on this phone can share videos", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "手机上没有可分享视频的应用", Toast.LENGTH_SHORT).show()
     }
 }

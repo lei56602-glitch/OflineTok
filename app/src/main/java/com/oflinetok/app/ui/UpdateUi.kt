@@ -48,12 +48,12 @@ fun UpdateDialog(updates: UpdateViewModel) {
         title = {
             Text(
                 when (val s = state) {
-                    is UpdateState.Available -> "Update available"
-                    is UpdateState.Downloading -> "Downloading ${s.info.version}"
-                    is UpdateState.ReadyToInstall -> "Ready to install"
-                    is UpdateState.UpToDate -> "You're up to date"
-                    is UpdateState.Failed -> "Update problem"
-                    else -> "Checking for updates"
+                    is UpdateState.Available -> "发现新版本"
+                    is UpdateState.Downloading -> "正在下载 ${s.info.version}"
+                    is UpdateState.ReadyToInstall -> "等待安装"
+                    is UpdateState.UpToDate -> "已是最新版本"
+                    is UpdateState.Failed -> "更新异常"
+                    else -> "正在检查更新"
                 },
             )
         },
@@ -68,45 +68,45 @@ fun UpdateDialog(updates: UpdateViewModel) {
                     }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "You can keep using the app. The download continues in the background.",
+                        "可以继续使用应用，下载将在后台进行。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 is UpdateState.ReadyToInstall -> Text(
-                    "Tap Install and confirm in Android's installer. Your tags and likes are kept.\n\n" +
-                        "If Android asks, allow OflineTok to install apps. This is only needed once.",
+                    "点击安装并在系统安装器中确认，标签和点赞会保留。\n\n" +
+                        "如系统提示，请允许小李视频安装应用。",
                 )
-                is UpdateState.UpToDate -> Text("OflineTok $current is the latest version.")
+                is UpdateState.UpToDate -> Text("小李视频 $current 已是最新版本。")
                 is UpdateState.Failed -> Text(s.message)
                 else -> Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text("Asking GitHub…")
+                    Text("正在查询 GitHub…")
                 }
             }
         },
         confirmButton = {
             when (val s = state) {
-                is UpdateState.Available -> TextButton(onClick = { updates.download(s.info) }) { Text("Update") }
+                is UpdateState.Available -> TextButton(onClick = { updates.download(s.info) }) { Text("更新") }
                 is UpdateState.ReadyToInstall -> TextButton(onClick = { updates.install(context, s.apk) }) {
-                    Text("Install")
+                    Text("安装")
                 }
                 is UpdateState.Failed -> TextButton(onClick = {
                     s.info?.let(updates::download) ?: updates.checkNow()
-                }) { Text("Retry") }
-                is UpdateState.Downloading -> TextButton(onClick = updates::later) { Text("Hide") }
-                else -> TextButton(onClick = updates::later) { Text("OK") }
+                }) { Text("重试") }
+                is UpdateState.Downloading -> TextButton(onClick = updates::later) { Text("隐藏") }
+                else -> TextButton(onClick = updates::later) { Text("确定") }
             }
         },
         dismissButton = {
             when (val s = state) {
                 is UpdateState.Available -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { updates.skip(s.info) }) { Text("Skip this version") }
-                    TextButton(onClick = updates::later) { Text("Later") }
+                    TextButton(onClick = { updates.skip(s.info) }) { Text("跳过此版本") }
+                    TextButton(onClick = updates::later) { Text("稍后") }
                 }
                 is UpdateState.ReadyToInstall, is UpdateState.Failed ->
-                    TextButton(onClick = updates::later) { Text("Later") }
+                    TextButton(onClick = updates::later) { Text("稍后") }
                 else -> {}
             }
         },
@@ -120,17 +120,17 @@ private fun AvailableBody(info: UpdateInfo, current: String) {
             .heightIn(max = 320.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        Text("Version ${info.version} is out. You have $current.")
+        Text("新版本 ${info.version} 已发布，当前版本为 $current。")
         if (info.apkSize > 0) {
             Text(
-                "Download size: %.1f MB".format(info.apkSize / 1_000_000.0),
+                "下载大小：%.1f MB".format(info.apkSize / 1_000_000.0),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         if (info.notes.isNotBlank()) {
             Spacer(Modifier.height(12.dp))
-            Text("What's new", style = MaterialTheme.typography.labelLarge)
+            Text("更新内容", style = MaterialTheme.typography.labelLarge)
             Spacer(Modifier.height(4.dp))
             Text(info.notes, style = MaterialTheme.typography.bodySmall)
         }
@@ -144,12 +144,12 @@ fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("OflineTok ${updates.currentVersion}") },
+        title = { Text("小李视频 ${updates.currentVersion}") },
         text = {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Check for updates automatically",
+                        "自动检查更新",
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
@@ -157,9 +157,9 @@ fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Once a day OflineTok asks GitHub whether a newer version exists, and offers it if so. " +
-                        "Updates are never installed without you. This check, and downloading an update you " +
-                        "chose, are the only things the app does online. Your videos and tags never leave the phone.",
+                    "小李视频每天检查一次 GitHub 是否有新版本。" +
+                        "更新需经确认才会安装。检查和下载更新" +
+                        "需要联网，视频和标签仍保存在本地。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -169,8 +169,8 @@ fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss
                         Intent(Intent.ACTION_VIEW, Uri.parse(UpdateChecker.REPO_URL))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
-                }) { Text("View on GitHub") }
-                TextButton(onClick = onMissingVideos) { Text("Missing videos?") }
+                }) { Text("查看 GitHub 项目") }
+                TextButton(onClick = onMissingVideos) { Text("找不到视频？") }
                 Spacer(Modifier.height(8.dp))
                 SmartFeaturesRow()
             }
@@ -179,8 +179,8 @@ fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss
             TextButton(onClick = {
                 onDismiss()
                 updates.checkNow()
-            }) { Text("Check now") }
+            }) { Text("立即检查") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }

@@ -440,7 +440,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val result = withContext(Dispatchers.IO) { runCatching { backup.export(videos, meta) } }
         _backupStatus.value = result.fold(
             onSuccess = { BackupStatus(backup.lastBackupAt) },
-            onFailure = { BackupStatus(backup.lastBackupAt, it.message ?: "Couldn't write the backup") },
+            onFailure = { BackupStatus(backup.lastBackupAt, it.message ?: "无法写入备份") },
         )
     }
 
@@ -463,18 +463,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val missing = total - matched.size
                 _restoreMessage.value = RestoreMessage(
-                    title = if (matched.isEmpty()) "Nothing restored" else "Tags restored",
+                    title = if (matched.isEmpty()) "没有恢复内容" else "标签已恢复",
                     body = buildString {
-                        append("Restored ${matched.size} of $total videos from the backup.")
+                        append("已从备份恢复 ${matched.size}/$total 个视频的标签。")
                         if (missing > 0) {
-                            append(" $missing weren't found on this phone. They may have been deleted, renamed or moved.")
+                            append(" 有 $missing 个视频未找到，可能已删除、重命名或移动。")
                         }
                     },
                 )
             }.onFailure {
                 _restoreMessage.value = RestoreMessage(
-                    "Couldn't restore",
-                    it.message?.takeIf { m -> "OflineTok" in m } ?: "That file couldn't be read as an OflineTok backup.",
+                    "恢复失败",
+                    it.message?.takeIf { m -> "OflineTok" in m } ?: "无法读取该备份文件。",
                 )
             }
         }

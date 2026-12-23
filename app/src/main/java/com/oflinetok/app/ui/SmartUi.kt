@@ -91,14 +91,14 @@ fun SmartSearch(vm: AppViewModel, ai: AiViewModel = viewModel()) {
         TextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Describe a video, e.g. cat on a sofa") },
+            placeholder = { Text("用英文描述视频，如 cat on a sofa") },
             leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, tint = TokCyan) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
                     IconButton(onClick = {
                         query = ""
                         results = null
-                    }) { Icon(Icons.Filled.Clear, "Clear") }
+                    }) { Icon(Icons.Filled.Clear, "清除") }
                 }
             },
             singleLine = true,
@@ -120,17 +120,17 @@ fun SmartSearch(vm: AppViewModel, ai: AiViewModel = viewModel()) {
             searching -> Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(10.dp))
-                Text("Searching…")
+                Text("搜索中…")
             }
             found == null -> EmptyMessage(
-                "Search by what's in the video",
-                "Type a description in English, like \"dog on the beach\", \"night city\" or \"people dancing\", " +
-                    "and press search. It works on untagged videos too. Everything runs on your phone.",
+                "按视频内容搜索",
+                "请输入英文描述，如 dog on the beach、night city 或 people dancing，" +
+                    "然后搜索。无需标签，所有处理均在手机本地完成。",
             )
             found.isEmpty() -> EmptyMessage(
-                "No clear matches",
-                "Try describing it differently, in English." +
-                    if (ready.indexing) " Videos still being analyzed aren't searched yet." else "",
+                "无明显匹配",
+                "请尝试其他英文描述。" +
+                    if (ready.indexing) " 尚未分析完成的视频暂不参与搜索。" else "",
             )
             else -> {
                 Row(
@@ -140,7 +140,7 @@ fun SmartSearch(vm: AppViewModel, ai: AiViewModel = viewModel()) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "${found.size} matches, best first",
+                        "${found.size} 个结果，按匹配度排序",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f),
@@ -151,7 +151,7 @@ fun SmartSearch(vm: AppViewModel, ai: AiViewModel = viewModel()) {
                     ) {
                         Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Play")
+                        Text("播放")
                     }
                 }
                 VideoGrid(
@@ -170,8 +170,8 @@ fun AiProgressLine(ready: AiState.Ready) {
     if (!ready.indexing || ready.total == 0) return
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(
-            "Analyzing your videos: ${ready.indexed} of ${ready.total}. About a second each; " +
-                "only while the app is open.",
+            "正在分析视频：${ready.indexed}/${ready.total}，" +
+                "仅在应用打开时运行。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -194,15 +194,15 @@ private fun SmartSetup(state: AiState, ai: AiViewModel) {
     ) {
         Icon(Icons.Filled.AutoAwesome, null, tint = TokCyan, modifier = Modifier.size(56.dp))
         Spacer(Modifier.height(16.dp))
-        Text("Smart search & tag suggestions", style = MaterialTheme.typography.titleLarge)
+        Text("智能搜索与标签推荐", style = MaterialTheme.typography.titleLarge)
         Spacer(Modifier.height(12.dp))
         Text(
-            "• Find videos by describing them: \"cat on a sofa\", \"snowy mountains\".\n" +
-                "• AI tags: the AI tags your videos by itself, in a separate ✨ list next to your " +
-                "own tags. It learns from the videos you've tagged, and comes up with new tags when none fit. " +
-                "Tell it Right or Wrong and it learns.\n\n" +
-                "This needs a one-time download of an AI model ($MODEL_MB MB, Wi-Fi recommended). " +
-                "After that everything runs on your phone. Your videos are never uploaded.",
+            "• 通过英文描述查找视频。\n" +
+                "• AI 自动添加标签，并与" +
+                "手动标签分开显示，可根据已有标签学习。" +
+                "通过正确或错误反馈帮助它学习。\n\n" +
+                "需首次下载 AI 模型（$MODEL_MB MB，建议使用 Wi-Fi）。" +
+                "之后在手机本地运行，不上传视频。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -212,18 +212,18 @@ private fun SmartSetup(state: AiState, ai: AiViewModel) {
                 LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Downloading… ${(state.progress * MODEL_MB).toInt()} of $MODEL_MB MB. Keep the app open; " +
-                        "if it's interrupted, it continues where it stopped.",
+                    "下载中… ${(state.progress * MODEL_MB).toInt()}/$MODEL_MB MB，请保持应用打开；" +
+                        "中断后可继续下载。",
                     style = MaterialTheme.typography.bodySmall,
                 )
-                TextButton(onClick = ai::cancelInstall) { Text("Cancel") }
+                TextButton(onClick = ai::cancelInstall) { Text("取消") }
             }
             is AiState.Failed -> {
                 Text(state.message, color = MaterialTheme.colorScheme.error)
                 Spacer(Modifier.height(8.dp))
-                Button(onClick = ai::install) { Text("Try again") }
+                Button(onClick = ai::install) { Text("重试") }
             }
-            else -> Button(onClick = ai::install) { Text("Download ($MODEL_MB MB)") }
+            else -> Button(onClick = ai::install) { Text("下载（$MODEL_MB MB）") }
         }
     }
 }
@@ -245,7 +245,7 @@ fun SuggestionsBanner(vm: AppViewModel) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable { vm.openFeed("\u2728 AI-tagged", toCheck, 0) }
+            .clickable { vm.openFeed("\u2728 AI 已标记", toCheck, 0) }
             .background(TokCyan.copy(alpha = 0.15f))
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -254,11 +254,11 @@ fun SuggestionsBanner(vm: AppViewModel) {
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                "AI tagged ${toCheck.size} video${if (toCheck.size == 1) "" else "s"} you haven't tagged",
+                "AI 已标记 ${toCheck.size} 个尚未手动标记的视频",
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Watch them and tap a \u2728 tag to say Right or Wrong",
+                "播放视频并点击 AI 标签，反馈正确或错误。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -272,33 +272,33 @@ fun SmartFeaturesRow(ai: AiViewModel = viewModel()) {
     val state by ai.state.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf(false) }
     Column {
-        Text("Smart features (AI)", fontWeight = FontWeight.SemiBold)
+        Text("智能功能（AI）", fontWeight = FontWeight.SemiBold)
         Text(
             when (val s = state) {
-                is AiState.Ready -> "Installed ($MODEL_MB MB). Analyzed ${s.indexed} of ${s.total} videos."
-                is AiState.Downloading -> "Downloading…"
-                is AiState.Failed -> "Download failed. Set it up again in Search → ✨ Smart."
-                AiState.Off -> "Not installed. Set it up in Search → ✨ Smart."
+                is AiState.Ready -> "已安装（$MODEL_MB MB），已分析 ${s.indexed}/${s.total} 个视频。"
+                is AiState.Downloading -> "下载中…"
+                is AiState.Failed -> "下载失败，请在搜索 → 智能搜索中重新设置。"
+                AiState.Off -> "未安装，请在搜索 → 智能搜索中设置。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (state is AiState.Ready) {
-            OutlinedButton(onClick = { confirm = true }) { Text("Delete AI model") }
+            OutlinedButton(onClick = { confirm = true }) { Text("删除 AI 模型") }
         }
     }
     if (confirm) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("Delete the AI model?") },
-            text = { Text("Frees $MODEL_MB MB. Smart search and tag suggestions stop until you download it again. Your tags are kept.") },
+            title = { Text("删除 AI 模型？") },
+            text = { Text("释放 $MODEL_MB MB 空间，重新下载前智能搜索与标签推荐将不可用。已有标签会保留。") },
             confirmButton = {
                 TextButton(onClick = {
                     ai.remove()
                     confirm = false
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } },
         )
     }
 }

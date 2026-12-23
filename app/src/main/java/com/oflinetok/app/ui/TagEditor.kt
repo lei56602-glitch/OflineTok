@@ -67,8 +67,8 @@ fun TagEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-        title = { Text("Tags") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+        title = { Text("标签") },
         text = {
             Column(
                 Modifier
@@ -78,12 +78,12 @@ fun TagEditorDialog(
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("Add a tag, e.g. cats") },
+                    placeholder = { Text("添加标签，例如 猫") },
                     prefix = { Text("#") },
                     singleLine = true,
                     trailingIcon = {
                         IconButton(onClick = ::submit, enabled = typed != null) {
-                            Icon(Icons.Filled.Add, "Add tag")
+                            Icon(Icons.Filled.Add, "添加标签")
                         }
                     },
                     keyboardOptions = KeyboardOptions(
@@ -97,12 +97,12 @@ fun TagEditorDialog(
                 Spacer(Modifier.height(16.dp))
                 if (meta.tags.isEmpty()) {
                     Text(
-                        "This video has no tags yet.",
+                        "此视频暂无标签。",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 } else {
-                    Text("On this video", style = MaterialTheme.typography.labelLarge)
+                    Text("当前视频标签", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(4.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         meta.tags.sorted().forEach { tag ->
@@ -113,7 +113,7 @@ fun TagEditorDialog(
                                 trailingIcon = {
                                     Icon(
                                         Icons.Filled.Close,
-                                        contentDescription = "Remove $tag",
+                                        contentDescription = "移除 $tag",
                                         modifier = Modifier.height(InputChipDefaults.IconSize),
                                     )
                                 },
@@ -124,24 +124,24 @@ fun TagEditorDialog(
 
                 if (aiTags.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
-                    Text("\u2728 AI tags on this video", style = MaterialTheme.typography.labelLarge)
+                    Text("\u2728 当前视频的 AI 标签", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        "Added by the AI, kept apart from yours. Right makes it your tag; Wrong removes it and teaches the AI.",
+                        "由 AI 添加，与手动标签分开。正确可转为手动标签，错误会移除并反馈。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     aiTags.forEach { tag ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("\u2728 #$tag", color = TokCyan, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { onConfirmAi(tag) }) { Text("Right") }
-                            TextButton(onClick = { onRejectAi(tag) }) { Text("Wrong") }
+                            TextButton(onClick = { onConfirmAi(tag) }) { Text("正确") }
+                            TextButton(onClick = { onRejectAi(tag) }) { Text("错误") }
                         }
                     }
                 }
 
                 if (suggestions.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
-                    Text("Your tags", style = MaterialTheme.typography.labelLarge)
+                    Text("我的标签", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(4.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         suggestions.forEach { tag ->

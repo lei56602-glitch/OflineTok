@@ -47,7 +47,7 @@ import com.oflinetok.app.data.VideoMeta
 fun FeedFilter.label(): String {
     val parts = tags.sorted().map { "#$it" } + folders.sorted()
     return when (parts.size) {
-        0 -> "Filter"
+        0 -> "筛选"
         1 -> parts.first()
         else -> "${parts.first()} +${parts.size - 1}"
     }
@@ -88,10 +88,10 @@ fun FeedFilterSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
         ) {
-            Text("Choose what to watch", style = MaterialTheme.typography.titleLarge)
+            Text("选择观看内容", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(4.dp))
             Text(
-                "Any selected tag counts. Pick folders too and a video must also be in one of them.",
+                "匹配任一选中标签；如选择文件夹，视频还需位于选中的文件夹内。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -101,11 +101,11 @@ fun FeedFilterSheet(
                 TextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Find a tag or folder") },
+                    placeholder = { Text("查找标签或文件夹") },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) {
-                            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "Clear") }
+                            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "清除") }
                         }
                     },
                     singleLine = true,
@@ -124,11 +124,11 @@ fun FeedFilterSheet(
                     .verticalScroll(rememberScrollState()),
             ) {
                 Spacer(Modifier.height(16.dp))
-                Text("Tags", style = MaterialTheme.typography.titleSmall)
+                Text("标签", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 if (allTags.isEmpty()) {
                     Text(
-                        "No tags yet. Tag videos with the # button in the feed.",
+                        "暂无标签，点击播放页的 # 按钮添加。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -152,7 +152,7 @@ fun FeedFilterSheet(
 
                 if (aiTagList.isNotEmpty()) {
                     Spacer(Modifier.height(16.dp))
-                    Text("\u2728 AI tags", style = MaterialTheme.typography.titleSmall, color = TokCyan)
+                    Text("\u2728 AI 标签", style = MaterialTheme.typography.titleSmall, color = TokCyan)
                     Spacer(Modifier.height(4.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         aiTagList.forEach { t ->
@@ -172,7 +172,7 @@ fun FeedFilterSheet(
                 }
 
                 Spacer(Modifier.height(16.dp))
-                Text("Folders", style = MaterialTheme.typography.titleSmall)
+                Text("文件夹", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     folders.forEach { f ->
@@ -201,7 +201,7 @@ fun FeedFilterSheet(
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { draft = FeedFilter() }, enabled = !draft.isEmpty) { Text("Clear") }
+                TextButton(onClick = { draft = FeedFilter() }, enabled = !draft.isEmpty) { Text("清除") }
                 Spacer(Modifier.weight(1f))
                 Button(
                     onClick = { onApply(draft) },
@@ -209,9 +209,9 @@ fun FeedFilterSheet(
                 ) {
                     Text(
                         when {
-                            draft.isEmpty -> "Show all videos"
-                            matching == 0 -> "No matching videos"
-                            else -> "Show $matching video${if (matching == 1) "" else "s"}"
+                            draft.isEmpty -> "显示全部视频"
+                            matching == 0 -> "无匹配视频"
+                            else -> "显示 $matching 个视频"
                         },
                     )
                 }

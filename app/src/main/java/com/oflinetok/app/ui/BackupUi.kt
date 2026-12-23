@@ -35,28 +35,28 @@ fun BackupDialog(vm: AppViewModel, onRestore: () -> Unit, onDismiss: () -> Unit)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Tag backup") },
+        title = { Text("标签备份") },
         text = {
             Column {
                 Text(
-                    "Your tags, likes and favorites are saved automatically after every change to:",
+                    "每次修改后，标签、点赞及收藏将自动备份至：",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(BackupManager.DISPLAY_PATH, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "This file stays on your phone even if you uninstall OflineTok. " +
-                        "Copy it to a new phone to bring your tags along.",
+                    "即使卸载小李视频，此文件仍保留在手机中。" +
+                        "将它复制到新手机即可迁移标签。",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(
                     when {
-                        status.lastSavedAt > 0 -> "Last saved: " +
+                        status.lastSavedAt > 0 -> "上次备份：" +
                             DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT)
                                 .format(Date(status.lastSavedAt))
-                        else -> "Not saved yet. A backup is made once you tag, like or favorite a video."
+                        else -> "尚未备份，添加标签、点赞或收藏后将自动备份。"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -64,16 +64,16 @@ fun BackupDialog(vm: AppViewModel, onRestore: () -> Unit, onDismiss: () -> Unit)
                 status.error?.let {
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "Last backup failed: $it",
+                        "上次备份失败：$it",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    "To restore after reinstalling, tap Restore and pick the file. " +
-                        "If there are several (e.g. \"OflineTok-tags (1).json\"), pick the newest. " +
-                        "Restoring only adds tags; it never removes any.",
+                    "重新安装后，点击恢复并选择备份文件。" +
+                        "如有多个备份，请选择最新的文件。" +
+                        "恢复只添加标签，不删除现有标签。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -83,10 +83,10 @@ fun BackupDialog(vm: AppViewModel, onRestore: () -> Unit, onDismiss: () -> Unit)
             TextButton(onClick = {
                 onDismiss()
                 onRestore()
-            }) { Text("Restore…") }
+            }) { Text("恢复…") }
         },
         dismissButton = {
-            TextButton(onClick = vm::exportNow) { Text("Back up now") }
+            TextButton(onClick = vm::exportNow) { Text("立即备份") }
         },
     )
 }

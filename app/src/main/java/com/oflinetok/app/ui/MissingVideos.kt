@@ -29,7 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.oflinetok.app.data.VideoRepository
 
-/** Opens the system page where the user can turn on "All files access" for OflineTok. */
+/** Opens the system page where the user can turn on "所有文件访问权限" for OflineTok. */
 fun openAllFilesAccessSettings(context: Context) {
     val pkg = Uri.fromParts("package", context.packageName, null)
     val intents = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -63,19 +63,19 @@ fun MissingVideosCard(onAllow: () -> Unit, onHelp: () -> Unit, onHide: () -> Uni
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Text("Missing some videos?", fontWeight = FontWeight.SemiBold)
+        Text("有视频未显示？", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(2.dp))
         Text(
-            "WhatsApp, Telegram and other apps hide their videos from the gallery. " +
-                "Allow \"All files access\" and OflineTok will search all your storage for them.",
+            "部分应用的视频可能不会出现在系统相册中。" +
+                "授予所有文件访问权限后，小李视频将扫描可访问的存储空间。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = onAllow) { Text("Allow") }
-            TextButton(onClick = onHelp) { Text("Telegram help") }
+            Button(onClick = onAllow) { Text("允许") }
+            TextButton(onClick = onHelp) { Text("Telegram 帮助") }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = onHide) { Text("Not now") }
+            TextButton(onClick = onHide) { Text("暂不") }
         }
     }
 }
@@ -85,7 +85,7 @@ fun MissingVideosHelpDialog(onDismiss: () -> Unit) {
     val context = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Why is a video missing?") },
+        title = { Text("为什么找不到视频？") },
         text = {
             Column(
                 Modifier
@@ -94,37 +94,37 @@ fun MissingVideosHelpDialog(onDismiss: () -> Unit) {
             ) {
                 HelpSection(
                     "Telegram",
-                    "A video you only watched in a chat stays in Telegram's private folder. Android lets no " +
-                        "other app read that folder, so OflineTok can't see it.\n\n" +
-                        "Fix: open the video in Telegram, tap ⋮ and choose \"Save to Gallery\". To do this " +
-                        "automatically, turn on Telegram → Settings → Data and Storage → Save to Gallery.",
+                    "仅在 Telegram 聊天中观看的视频存于其私有目录。Android 不允许" +
+                        "其他应用读取此目录，因此小李视频无法识别。\n\n" +
+                        "解决方法：打开 Telegram 视频，点击更多并选择保存到相册。若要" +
+                        "自动保存，请在 Telegram 设置 → 数据和存储 → 保存到相册中开启。",
                 )
                 HelpSection(
-                    "Hidden folders",
-                    "Some apps mark their folders as hidden from the gallery. With \"All files access\" " +
-                        "turned on, OflineTok searches all storage, including SD cards, and finds them too." +
-                        if (allFilesAccessNeeded) "" else " (It's on.)",
+                    "隐藏文件夹",
+                    "部分应用将文件夹标为相册不可见。开启所有文件访问权限后，" +
+                        "小李视频会扫描可访问的存储空间及 SD 卡。" +
+                        if (allFilesAccessNeeded) "" else "（已开启）",
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     HelpSection(
-                        "Selected videos only",
-                        "If you allowed access to selected videos only, the rest stay hidden. Use the " +
-                            "banner on the Me screen to pick more, or allow all videos in app settings.",
+                        "仅授权选定视频",
+                        "若仅授权部分视频，其余不会显示。请通过" +
+                            "我的页面提示选择更多视频，或在系统设置允许全部视频。",
                     )
                 }
                 HelpSection(
-                    "Just downloaded",
-                    "New videos show up when you come back to the app. Tap ⟳ on the Me screen to search again.",
+                    "刚下载的视频",
+                    "返回应用时会自动识别新视频，也可在我的页面点击刷新重新扫描。",
                 )
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("确定") } },
         dismissButton = if (allFilesAccessNeeded) {
             {
                 TextButton(onClick = {
                     onDismiss()
                     openAllFilesAccessSettings(context)
-                }) { Text("Allow all files access") }
+                }) { Text("允许访问所有文件") }
             }
         } else {
             null

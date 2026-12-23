@@ -69,11 +69,11 @@ fun SearchScreen(vm: AppViewModel) {
             Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(selected = !smart, onClick = { smart = false }, label = { Text("# Tags") })
+            FilterChip(selected = !smart, onClick = { smart = false }, label = { Text("# 标签") })
             FilterChip(
                 selected = smart,
                 onClick = { smart = true },
-                label = { Text("Smart search") },
+                label = { Text("智能搜索") },
                 leadingIcon = { Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp), tint = TokCyan) },
             )
         }
@@ -115,7 +115,7 @@ private fun TagSearch(vm: AppViewModel) {
     }
 
     val resultTitle = when {
-        untagged -> "Untagged"
+        untagged -> "未加标签"
         selected.isNotEmpty() -> selected.joinToString(" ") { "#$it" }
         else -> "#$q"
     }
@@ -124,11 +124,11 @@ private fun TagSearch(vm: AppViewModel) {
         TextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search by tag") },
+            placeholder = { Text("按标签搜索") },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
-                    IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "Clear") }
+                    IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Clear, "清除") }
                 }
             },
             singleLine = true,
@@ -145,10 +145,10 @@ private fun TagSearch(vm: AppViewModel) {
 
         if (allTags.isEmpty() && allAiTags.isEmpty()) {
             EmptyMessage(
-                "No tags yet",
-                "Tap the # button on any video in your feed to tag it. Then you can find it here.",
+                "暂无标签",
+                "点击播放页的 # 按钮添加标签，即可在这里搜索。",
             ) {
-                TextButton(onClick = restore) { Text("Restore tags from a backup") }
+                TextButton(onClick = restore) { Text("从备份恢复标签") }
             }
             return@Column
         }
@@ -162,7 +162,7 @@ private fun TagSearch(vm: AppViewModel) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "Tags",
+                "标签",
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f),
             )
@@ -170,9 +170,9 @@ private fun TagSearch(vm: AppViewModel) {
                 TextButton(onClick = {
                     selected = emptyList()
                     untagged = false
-                }) { Text("Clear") }
+                }) { Text("清除") }
             }
-            TextButton(onClick = { managing = true }) { Text("Manage") }
+            TextButton(onClick = { managing = true }) { Text("管理") }
         }
 
         // When results are shown the tag cloud collapses to a scrollable row to make room.
@@ -183,7 +183,7 @@ private fun TagSearch(vm: AppViewModel) {
                     untagged = !untagged
                     if (untagged) selected = emptyList()
                 },
-                label = { Text("Untagged") },
+                label = { Text("未加标签") },
                 colors = FilterChipDefaults.filterChipColors(selectedContainerColor = TokCyan.copy(alpha = 0.3f)),
             )
             visibleTags.forEach { t ->
@@ -200,7 +200,7 @@ private fun TagSearch(vm: AppViewModel) {
             if (visibleAiTags.isNotEmpty()) {
                 // Full width, so in the tag cloud the AI's tags start on their own line.
                 Text(
-                    "\u2728 AI tags",
+                    "\u2728 AI 标签",
                     style = MaterialTheme.typography.labelLarge,
                     color = TokCyan,
                     modifier = Modifier
@@ -242,7 +242,7 @@ private fun TagSearch(vm: AppViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    "${results.size} video${if (results.size == 1) "" else "s"}",
+                    "${results.size} 个视频",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -254,12 +254,12 @@ private fun TagSearch(vm: AppViewModel) {
                 ) {
                     Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Play shuffled")
+                    Text("随机播放")
                 }
             }
 
             if (results.isEmpty()) {
-                EmptyMessage("Nothing found", "No videos match these tags.")
+                EmptyMessage("未找到结果", "没有符合这些标签的视频。")
             } else {
                 VideoGrid(
                     videos = results,
@@ -302,18 +302,18 @@ private fun ManageTagsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
-        title = { Text("Manage tags") },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } },
+        title = { Text("管理标签") },
         text = {
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(tags, key = { it.tag }) { t ->
                     ListItem(
                         headlineContent = { Text("#${t.tag}") },
-                        supportingContent = { Text("${t.count} video${if (t.count == 1) "" else "s"}") },
+                        supportingContent = { Text("${t.count} 个视频") },
                         trailingContent = {
                             Row {
-                                IconButton(onClick = { renaming = t.tag }) { Icon(Icons.Filled.Edit, "Rename") }
-                                IconButton(onClick = { deleting = t.tag }) { Icon(Icons.Filled.Delete, "Delete") }
+                                IconButton(onClick = { renaming = t.tag }) { Icon(Icons.Filled.Edit, "重命名") }
+                                IconButton(onClick = { deleting = t.tag }) { Icon(Icons.Filled.Delete, "删除") }
                             }
                         },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -323,8 +323,8 @@ private fun ManageTagsDialog(
                 items(neverAi.sorted(), key = { "never-$it" }) { tag ->
                     ListItem(
                         headlineContent = { Text("\u2728 #$tag") },
-                        supportingContent = { Text("AI tag you hid") },
-                        trailingContent = { TextButton(onClick = { onAllowAi(tag) }) { Text("Allow") } },
+                        supportingContent = { Text("已隐藏的 AI 标签") },
+                        trailingContent = { TextButton(onClick = { onAllowAi(tag) }) { Text("允许") } },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                 }
@@ -336,13 +336,13 @@ private fun ManageTagsDialog(
         var text by remember(tag) { mutableStateOf(tag) }
         AlertDialog(
             onDismissRequest = { renaming = null },
-            title = { Text("Rename #$tag") },
+            title = { Text("重命名 #$tag") },
             text = {
                 Column {
                     OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, prefix = { Text("#") })
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "If the new name already exists, the tags are merged.",
+                        "若新名称已存在，将合并标签。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -355,24 +355,24 @@ private fun ManageTagsDialog(
                         renaming = null
                     },
                     enabled = normalizeTag(text) != null,
-                ) { Text("Rename") }
+                ) { Text("重命名") }
             },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消") } },
         )
     }
 
     deleting?.let { tag ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text("Delete #$tag?") },
-            text = { Text("The tag is removed from every video. The videos themselves are not touched.") },
+            title = { Text("删除 #$tag？") },
+            text = { Text("将从所有视频移除此标签，不会删除视频文件。") },
             confirmButton = {
                 TextButton(onClick = {
                     onDelete(tag)
                     deleting = null
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
         )
     }
 }
