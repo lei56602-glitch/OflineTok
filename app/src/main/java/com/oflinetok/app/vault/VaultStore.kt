@@ -1,0 +1,191 @@
+package com.oflinetok.app.vault
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.os.Environment
+import android.media.MediaScannerConnection
+import org.json.JSONObject
+import java.io.*
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+internal data class VaultEntry(val id:String,val name:String,val mime:String,val size:Long,val sha:String,val added:Long) {
+    val photo get()=mime.startsWith("image/")
+}
+internal data class VaultListing(val entries:List<VaultEntry>,val damaged:Int)
+internal class VaultStore(context:Context) {
+    private val app=context.applicationContext
+    private val dir=File(app.noBackupFilesDir,"private_media_v1").apply{mkdirs()}
+    private val config=File(dir,"key.v1")
+    private val random=SecureRandom()
+    val configured get()=config.isFile
+    private fun bytes(n:Int)=ByteArray(n).also(random::nextBytes)
+    private fun derive(password:CharArray,salt:ByteArray):ByteArray {
+        val spec=PBEKeySpec(password,salt,310000,256)
+        return try { SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded }
+        finally { spec.clearPassword() }
+    }
+    private fun seal(key:ByteArray,data:ByteArray,aad:String):ByteArray {
+        val nonce=bytes(12)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE,SecretKeySpec(key,"AES"),GCMParameterSpec(128,nonce))
+        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        return nonce+cipher.doFinal(data)
+    }
+    internal fun unseal(key:ByteArray,data:ByteArray,aad:String):ByteArray {
+        require(data.size>=28)
+        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE,SecretKeySpec(key,"AES"),GCMParameterSpec(128,data,0,12))
+        cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        return cipher.doFinal(data,12,data.size-12)
+    }
+    @Synchronized fun create(password:CharArray):ByteArray {
+        require(!configured && password.size>=6)
+        val salt=bytes(16);val key=bytes(32);val derived=derive(password,salt)
+        try {
+            val temp=File(dir,"key.tmp")
+            FileOutputStream(temp).use{it.write(salt+seal(derived,key,"vault-master-v1"));it.fd.sync()}
+            check(temp.renameTo(config))
+            return key
+        } catch(e:Throwable){key.fill(0);throw e} finally{derived.fill(0)}
+    }
+    fun unlock(password:CharArray):ByteArray {
+        val raw=config.readBytes();require(raw.size==76)
+        val derived=derive(password,raw.copyOfRange(0,16))
+        return try{unseal(derived,raw.copyOfRange(16,raw.size),"vault-master-v1").also{require(it.size==32)}}finally{derived.fill(0)}
+    }
+    private fun data(id:String)=File(dir,"$id.data")
+    private fun meta(id:String)=File(dir,"$id.meta")
+    private fun shaHex(b:ByteArray)=b.joinToString(""){"%02x".format(it.toInt() and 255)}
+    fun list(key:ByteArray):VaultListing {
+        var damaged=0
+        val entries=dir.listFiles().orEmpty().filter{it.extension=="meta"}.mapNotNull{f->
+            val id=f.nameWithoutExtension
+            runCatching{
+                val o=JSONObject(unseal(key,f.readBytes(),"meta:$id").toString(Charsets.UTF_8))
+                VaultEntry(id,o.getString("name"),o.getString("mime"),o.getLong("size"),o.getString("sha"),o.getLong("added"))
+                    .also{require(data(id).length()==cipherLength(it.size))}
+            }.getOrElse{damaged++;null}
+        }.sortedByDescending{it.added}
+        return VaultListing(entries,damaged)
+    }
+    private fun cipherLength(size:Long)=size+((size+CHUNK-1)/CHUNK)*28
+    private fun input(uri:Uri):InputStream=if(uri.scheme=="file") FileInputStream(requireNotNull(uri.path))
+        else requireNotNull(app.contentResolver.openInputStream(uri))
+    fun importMedia(key:ByteArray,uri:Uri,name:String,mime:String):VaultEntry {
+        require(mime.startsWith("image/")||mime.startsWith("video/"))
+        val id=UUID.randomUUID().toString()
+        val temp=File(dir,"$id.tmp");val mt=File(dir,"$id.meta.tmp")
+        val digest=MessageDigest.getInstance("SHA-256")
+        val buffer=ByteArray(CHUNK)
+        var total=0L;var index=0L
+        try{
+            input(uri).use{source->
+                FileOutputStream(temp).use{out->
+                    while(true){
+                        var n=0
+                        while(n<buffer.size){
+                            val got=source.read(buffer,n,buffer.size-n)
+                            if(got<0)break
+                            if(got==0){val b=source.read();if(b<0)break;buffer[n++]=b.toByte()}else n+=got
+                        }
+                        if(n==0)break
+                        digest.update(buffer,0,n)
+                        val plain=buffer.copyOf(n)
+                        try{out.write(seal(key,plain,"data:$id:$index"))}finally{plain.fill(0)}
+                        index++;total+=n
+                    }
+                    out.fd.sync()
+                }
+            }
+            require(total>0)
+            val hash=shaHex(digest.digest())
+            val entry=VaultEntry(id,name,mime,total,hash,System.currentTimeMillis())
+            // Verify every encrypted chunk and compare full-source digest before publishing.
+            val checked=MessageDigest.getInstance("SHA-256")
+            VaultReader(this,key,entry,temp).use{reader->
+                var pos=0L
+                while(pos<total){val n=reader.read(pos,buffer,0,minOf(buffer.size.toLong(),total-pos).toInt());check(n>0);checked.update(buffer,0,n);pos+=n}
+            }
+            check(hash==shaHex(checked.digest()))
+            val json=JSONObject().put("name",name).put("mime",mime).put("size",total).put("sha",hash).put("added",entry.added)
+            FileOutputStream(mt).use{it.write(seal(key,json.toString().toByteArray(),"meta:$id"));it.fd.sync()}
+            check(temp.renameTo(data(id)))
+            check(mt.renameTo(meta(id)))
+            return entry
+        }catch(e:Throwable){temp.delete();mt.delete();if(!meta(id).exists())data(id).delete();throw e}finally{buffer.fill(0)}
+    }
+    fun reader(key:ByteArray,e:VaultEntry)=VaultReader(this,key,e,data(e.id))
+    fun stream(key:ByteArray,e:VaultEntry):InputStream {
+        val reader=reader(key,e)
+        return object:InputStream(){
+            private var pos=0L
+            override fun read():Int{val b=ByteArray(1);return if(read(b,0,1)<0)-1 else b[0].toInt() and 255}
+            override fun read(b:ByteArray,off:Int,len:Int):Int{if(len==0)return 0;val n=reader.read(pos,b,off,len);if(n>0)pos+=n;return n}
+            override fun close(){reader.close()}
+        }
+    }
+    fun restore(key:ByteArray,e:VaultEntry) {
+        val resolver=app.contentResolver
+        fun copyTo(out:OutputStream){
+            val digest=MessageDigest.getInstance("SHA-256")
+            val b=ByteArray(CHUNK)
+            try{stream(key,e).use{src->while(true){val n=src.read(b);if(n<0)break;digest.update(b,0,n);out.write(b,0,n)}};check(shaHex(digest.digest())==e.sha)}finally{b.fill(0)}
+        }
+        val name=e.name.substringAfterLast('/').substringAfterLast('\\').ifBlank{"恢复文件"}
+        if(Build.VERSION.SDK_INT>=29){
+            val collection=if(e.photo)MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            val uri=checkNotNull(resolver.insert(collection,ContentValues().apply{
+                put(MediaStore.MediaColumns.DISPLAY_NAME,name)
+                put(MediaStore.MediaColumns.MIME_TYPE,e.mime)
+                put(MediaStore.MediaColumns.RELATIVE_PATH,if(e.photo)"Pictures/小李视频恢复" else "Movies/小李视频恢复")
+                put(MediaStore.MediaColumns.IS_PENDING,1)
+            }))
+            try{
+                checkNotNull(resolver.openOutputStream(uri)).use(::copyTo)
+                check(resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)>0)
+            }catch(t:Throwable){resolver.delete(uri,null,null);throw t}
+        }else{
+            val folder=File(Environment.getExternalStoragePublicDirectory(if(e.photo)Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES),"小李视频恢复")
+            folder.mkdirs();val f=File(folder,UUID.randomUUID().toString().take(8)+"_"+name)
+            try{FileOutputStream(f).use(::copyTo);MediaScannerConnection.scanFile(app,arrayOf(f.path),arrayOf(e.mime),null)}
+            catch(t:Throwable){f.delete();throw t}
+        }
+    }
+    fun delete(e:VaultEntry){check(data(e.id).delete());check(meta(e.id).delete())}
+    companion object{const val CHUNK=256*1024}
+}
+internal class VaultReader(private val store:VaultStore,private val key:ByteArray,private val entry:VaultEntry,file:File):Closeable {
+    private val handle=RandomAccessFile(file,"r")
+    private var cachedIndex=-1L
+    private var cached=ByteArray(0)
+    @Synchronized fun read(position:Long,out:ByteArray,offset:Int,length:Int):Int {
+        if(position>=entry.size)return -1
+        val chunk=VaultStore.CHUNK.toLong();var pos=position;var off=offset
+        var remaining=minOf(length.toLong(),entry.size-pos).toInt();val count=remaining
+        while(remaining>0){
+            val idx=pos/chunk
+            if(idx!=cachedIndex){
+                cached.fill(0)
+                val expected=minOf(chunk,entry.size-idx*chunk).toInt()
+                val ciphertext=ByteArray(expected+28)
+                handle.seek(idx*(chunk+28));handle.readFully(ciphertext)
+                cached=store.unseal(key,ciphertext,"data:${entry.id}:$idx")
+                check(cached.size==expected);cachedIndex=idx
+            }
+            val inside=(pos%chunk).toInt();val n=minOf(remaining,cached.size-inside)
+            cached.copyInto(out,off,inside,inside+n);pos+=n;off+=n;remaining-=n
+        }
+        return count
+    }
+    override fun close(){cached.fill(0);handle.close()}
+}
