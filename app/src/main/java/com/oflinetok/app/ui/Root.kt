@@ -2,6 +2,7 @@ package com.oflinetok.app.ui
 
 import kotlinx.coroutines.delay
 import android.app.Activity
+import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -134,18 +135,26 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
     var photoViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
-    val activity = context as? Activity
-    LaunchedEffect(tab, openedFeed) {
-        controlsHidden = false
-        landscape = false
-        if (tab != Tab.Photos) photoViewerOpen = false
+    val activity = remember(context) {
+        generateSequence(context) { current ->
+            (current as? ContextWrapper)?.baseContext?.takeUnless { it === current }
+        }.filterIsInstance<Activity>().firstOrNull()
     }
-    DisposableEffect(activity, landscape) {
-        val previous = activity?.requestedOrientation
-        if (landscape) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-        onDispose {
-            if (landscape && previous != null) activity?.requestedOrientation = previous
+    // Set an explicit portrait orientation on exit, even when system auto-rotate is locked.
+    // Do not rely on restoring SCREEN_ORIENTATION_UNSPECIFIED or on disposal timing.
+    fun setLandscapeMode(enabled: Boolean) {
+        activity?.requestedOrientation = if (enabled) {
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
+        landscape = enabled
+        controlsHidden = enabled
+    }
+    LaunchedEffect(tab, openedFeed) {
+        if (landscape) setLandscapeMode(false)
+        controlsHidden = false
+        if (tab != Tab.Photos) photoViewerOpen = false
     }
     val immersive = controlsHidden || landscape || (tab == Tab.Photos && photoViewerOpen)
     DisposableEffect(activity, immersive) {
@@ -156,13 +165,10 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         }
         onDispose { if (immersive) controller?.show(WindowInsetsCompat.Type.systemBars()) }
     }
-    val toggleLandscape: () -> Unit = {
-        landscape = !landscape
-        controlsHidden = landscape
-    }
+    val toggleLandscape: () -> Unit = { setLandscapeMode(!landscape) }
     BackHandler(enabled = landscape || controlsHidden || openedFeed != null || tab != Tab.Home) {
         when {
-            landscape -> { landscape = false; controlsHidden = false }
+            landscape -> setLandscapeMode(false)
             controlsHidden -> controlsHidden = false
             openedFeed != null -> vm.closeFeed()
             else -> tab = Tab.Home

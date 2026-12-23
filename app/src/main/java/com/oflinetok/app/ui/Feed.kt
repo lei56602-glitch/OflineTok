@@ -718,23 +718,27 @@ private fun VideoPage(
         }
         if (controlsVisible && timeline != null) {
             SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter))
-            if (landscape || videoAspect > 1.05f || (compatible != null && videoAspect <= 0f)) {
+        }
+        // The exit control must remain available in immersive landscape, independently of other chrome.
+        if ((landscape && (timeline != null || playError)) ||
+            (controlsVisible && timeline != null && (videoAspect > 1.05f || (compatible != null && videoAspect <= 0f)))) {
                 val buttonOffset = if (landscape) 0.dp else
                     ((screenHeight + screenWidth / videoAspect.coerceAtLeast(1.0f)) / 2 - 4.dp)
                         .coerceIn(0.dp, (screenHeight - 48.dp).coerceAtLeast(0.dp))
                 IconButton(
                     onClick = onToggleLandscape,
-                    modifier = if (landscape) Modifier.align(Alignment.BottomEnd).padding(bottom = 24.dp)
+                    modifier = if (landscape) Modifier.align(Alignment.BottomEnd)
+                        .padding(end = 12.dp, bottom = 28.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
                         else Modifier.align(Alignment.TopCenter).offset(y = buttonOffset),
                 ) {
                     Icon(
                         if (landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                        if (landscape) "退出横屏" else "横屏全屏",
+                        if (landscape) "返回竖屏" else "横屏全屏",
                         tint = Color.White,
                         modifier = Modifier.size(32.dp),
                     )
                 }
-            }
         }
         scrubPosition?.let { position ->
             Text(
