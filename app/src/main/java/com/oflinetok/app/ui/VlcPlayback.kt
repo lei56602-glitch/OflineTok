@@ -1,0 +1,129 @@
+package com.oflinetok.app.ui
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.exoplayer.ExoPlayer
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer
+import org.videolan.libvlc.util.VLCVideoLayout
+
+/** Legacy containers use VLC first; every other video tries Media3 first. */
+internal val COMPAT_FIRST = setOf(
+    "avi", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg", "mpe", "vob", "flv",
+    "f4v", "divx", "xvid", "mxf", "dv", "gxf", "m1v", "m2v", "ogv", "nut",
+    "amv", "nsv", "roq", "y4m", "ps", "m2p", "h264", "h265", "hevc", "avc",
+)
+internal interface PlaybackTimeline {
+    val duration: Long
+    val currentPosition: Long
+    fun seekTo(position: Long)
+}
+internal class ExoTimeline(private val player: ExoPlayer) : PlaybackTimeline {
+    override val duration get() = player.duration
+    override val currentPosition get() = player.currentPosition
+    override fun seekTo(position: Long) { player.seekTo(position) }
+}
+
+/** All VLC resources, including the descriptor, are owned by one current page. */
+internal class VlcPlayback(context: Context, uri: Uri) : PlaybackTimeline {
+    private val lib = LibVLC(context.applicationContext, arrayListOf("--no-video-title-show"))
+    private val player = MediaPlayer(lib)
+    private var descriptor: ParcelFileDescriptor? = null
+    private var released = false
+    private var attached = false
+    private var wantedPlaying = false
+    private var failed = false
+
+    init {
+        try {
+            val media = if (uri.scheme == "content") {
+                val fd = requireNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
+                descriptor = fd
+                Media(lib, fd.fileDescriptor)
+            } else {
+                require(uri.scheme == "file")
+                Media(lib, requireNotNull(uri.path))
+            }
+            try {
+                media.setHWDecoderEnabled(false, false)
+                media.addOption(":input-repeat=-1")
+                player.setMedia(media)
+            } finally {
+                media.release()
+            }
+        } catch (e: Throwable) {
+            release()
+            throw e
+        }
+    }
+
+    override val duration: Long get() = if (released) 0L else player.length.coerceAtLeast(0L)
+    override val currentPosition: Long get() = if (released) 0L else player.time.coerceAtLeast(0L)
+    override fun seekTo(position: Long) {
+        if (!released && player.isSeekable) player.setTime(position.coerceIn(0L, duration))
+    }
+
+    fun observe(onReady: () -> Unit, onFailure: () -> Unit, onAspect: (Float) -> Unit) {
+        if (released) return
+        player.setEventListener { event ->
+            if (released) return@setEventListener
+            when (event.type) {
+                MediaPlayer.Event.Vout, MediaPlayer.Event.Playing -> {
+                    val track = player.currentVideoTrack
+                    if (track != null && track.width > 0 && track.height > 0) {
+                        val sar = if (track.sarDen > 0 && track.sarNum > 0) track.sarNum.toFloat() / track.sarDen else 1f
+                        onAspect(track.width * sar / track.height)
+                        onReady()
+                    } else if (event.type == MediaPlayer.Event.Vout) onReady()
+                }
+                MediaPlayer.Event.EncounteredError -> { failed = true; onFailure() }
+                MediaPlayer.Event.EndReached -> if (wantedPlaying && !failed) {
+                    // Most media loop using input-repeat. Restart if the demuxer reports EOF.
+                    player.stop()
+                    player.play()
+                }
+            }
+        }
+    }
+    fun attach(layout: VLCVideoLayout) {
+        if (released || attached) return
+        player.attachViews(layout, null, true, false)
+        attached = true
+        if (wantedPlaying && !failed) player.play()
+    }
+    fun detach() {
+        if (released || !attached) return
+        player.pause()
+        player.detachViews()
+        attached = false
+    }
+    fun setPlaying(playing: Boolean) {
+        wantedPlaying = playing
+        if (released || !attached || failed) return
+        if (playing) player.play() else player.pause()
+    }
+    fun release() {
+        if (released) return
+        released = true
+        runCatching { player.setEventListener(null) }
+        runCatching { player.stop() }
+        if (attached) runCatching { player.detachViews() }
+        runCatching { player.release() }
+        runCatching { lib.release() }
+        runCatching { descriptor?.close() }
+    }
+}
+
+@Composable
+internal fun VlcSurface(playback: VlcPlayback, modifier: Modifier = Modifier) {
+    AndroidView(
+        factory = { context -> VLCVideoLayout(context).also { playback.attach(it) } },
+        onRelease = { playback.detach() },
+        modifier = modifier,
+    )
+}

@@ -335,6 +335,9 @@ private fun VideoFeed(
     var renderedPage by remember { mutableIntStateOf(-1) }
     var errorPage by remember { mutableIntStateOf(-1) }
     var videoAspect by remember { mutableFloatStateOf(0f) }
+    var compatPage by remember { mutableIntStateOf(-1) }
+    var compatReady by remember { mutableStateOf(false) }
+    var compatFailed by remember { mutableStateOf(false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -348,7 +351,7 @@ private fun VideoFeed(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                errorPage = loadedPage
+                if (loadedPage >= 0) compatPage = loadedPage
             }
         }
         player.addListener(listener)
@@ -371,18 +374,48 @@ private fun VideoFeed(
         renderedPage = -1
         errorPage = -1
         videoAspect = 0f
+        compatReady = false
+        compatFailed = false
+        compatPage = -1
         if (current != null) {
-            player.setMediaItem(MediaItem.fromUri(current.uri))
-            player.prepare()
+            if (current.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST) {
+                player.stop()
+                compatPage = settledPage
+            } else {
+                player.setMediaItem(MediaItem.fromUri(current.uri))
+                player.prepare()
+            }
         } else {
             player.stop()
         }
     }
 
+    val useCompat = current != null && compatPage == settledPage && loadedPage == settledPage
+    val compatible = remember(useCompat, current?.id, current?.uri) {
+        if (useCompat && current != null) runCatching { VlcPlayback(context, current.uri) }.getOrNull() else null
+    }
+    DisposableEffect(compatible) {
+        onDispose { compatible?.release() }
+    }
+    LaunchedEffect(useCompat, compatible) {
+        if (useCompat) {
+            player.stop()
+            compatReady = false
+            compatFailed = compatible == null
+            compatible?.observe(
+                onReady = { compatReady = true },
+                onFailure = { compatFailed = true },
+                onAspect = { videoAspect = it },
+            )
+        }
+    }
+    val exoTimeline = remember(player) { ExoTimeline(player) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    LaunchedEffect(active, resumed, userPaused, tagEditorFor) {
-        player.playWhenReady = active && resumed && !userPaused && tagEditorFor == null
+    LaunchedEffect(active, resumed, userPaused, tagEditorFor, useCompat, compatible, compatFailed) {
+        val playing = active && resumed && !userPaused && tagEditorFor == null
+        player.playWhenReady = playing && !useCompat
+        compatible?.setPlaying(playing && !compatFailed)
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -397,9 +430,11 @@ private fun VideoFeed(
             VideoPage(
                 item = item,
                 meta = meta[item.id] ?: VideoMeta(),
-                player = if (isCurrent) player else null,
-                firstFrameRendered = isCurrent && renderedPage == page,
-                playError = isCurrent && errorPage == page,
+                player = if (isCurrent && !useCompat) player else null,
+                compatible = if (isCurrent && useCompat) compatible else null,
+                timeline = if (!isCurrent) null else if (useCompat) compatible else exoTimeline,
+                firstFrameRendered = isCurrent && if (useCompat) compatReady else renderedPage == page,
+                playError = isCurrent && if (useCompat) compatFailed else errorPage == page,
                 paused = isCurrent && userPaused,
                 onTogglePause = { userPaused = !userPaused },
                 onLike = { vm.toggleLike(item.id) },
@@ -485,6 +520,8 @@ private fun VideoPage(
     item: VideoItem,
     meta: VideoMeta,
     player: ExoPlayer?,
+    compatible: VlcPlayback?,
+    timeline: PlaybackTimeline?,
     firstFrameRendered: Boolean,
     playError: Boolean,
     paused: Boolean,
@@ -531,6 +568,8 @@ private fun VideoPage(
             )
         }
 
+        if (compatible != null) VlcSurface(compatible, Modifier.fillMaxSize())
+
         // Thumbnail covers the player until the first frame is drawn, so swipes never flash black.
         if (!firstFrameRendered) {
             AsyncImage(
@@ -541,22 +580,22 @@ private fun VideoPage(
             )
         }
 
-        if (player != null) Box(
+        if (timeline != null) Box(
             Modifier.fillMaxSize()
-                .pointerInput(item.id, player) {
+                .pointerInput(item.id, timeline) {
                     detectTapGestures(
                         onTap = { toggleControls() },
                         onDoubleTap = { togglePause() },
                     )
                 }
-                .pointerInput(item.id, player) {
+                .pointerInput(item.id, timeline) {
                     var startPosition = 0L
                     var accumulated = 0f
                     var length = 0L
                     detectHorizontalDragGestures(
                         onDragStart = {
-                            length = player.duration.coerceAtLeast(0L)
-                            startPosition = player.currentPosition
+                            length = timeline.duration.coerceAtLeast(0L)
+                            startPosition = timeline.currentPosition
                             accumulated = 0f
                             if (length > 0L) scrubPosition = startPosition
                         },
@@ -570,7 +609,7 @@ private fun VideoPage(
                             }
                         },
                         onDragEnd = {
-                            scrubPosition?.let { player.seekTo(it) }
+                            scrubPosition?.let { timeline.seekTo(it) }
                             scrubPosition = null
                         },
                         onDragCancel = { scrubPosition = null },
@@ -677,11 +716,11 @@ private fun VideoPage(
         }
 
         }
-        if (controlsVisible && player != null) {
-            SeekBar(player = player, modifier = Modifier.align(Alignment.BottomCenter))
-            if (landscape || videoAspect > 1.05f) {
+        if (controlsVisible && timeline != null) {
+            SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter))
+            if (landscape || videoAspect > 1.05f || (compatible != null && videoAspect <= 0f)) {
                 val buttonOffset = if (landscape) 0.dp else
-                    ((screenHeight + screenWidth / videoAspect) / 2 - 4.dp)
+                    ((screenHeight + screenWidth / videoAspect.coerceAtLeast(1.0f)) / 2 - 4.dp)
                         .coerceIn(0.dp, (screenHeight - 48.dp).coerceAtLeast(0.dp))
                 IconButton(
                     onClick = onToggleLandscape,
@@ -699,7 +738,7 @@ private fun VideoPage(
         }
         scrubPosition?.let { position ->
             Text(
-                "${formatDuration(position)} / ${formatDuration(player?.duration?.coerceAtLeast(0L) ?: 0L)}",
+                "${formatDuration(position)} / ${formatDuration(timeline?.duration?.coerceAtLeast(0L) ?: 0L)}",
                 modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)).padding(12.dp),
                 style = overlayText.copy(fontSize = 18.sp),
             )
@@ -803,7 +842,7 @@ private fun BurstHeart(at: Offset) {
 
 /** Thin progress bar at the bottom; drag or tap on it to seek. */
 @Composable
-private fun SeekBar(player: Player, modifier: Modifier = Modifier) {
+private fun SeekBar(player: PlaybackTimeline, modifier: Modifier = Modifier) {
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
     var dragging by remember { mutableStateOf(false) }
