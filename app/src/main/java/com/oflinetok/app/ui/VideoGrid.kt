@@ -30,6 +30,9 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,10 +88,13 @@ fun VideoGrid(
                 Modifier
                     .aspectRatio(9f / 16f)
                     .background(Color(0xFF1A1A1A))
-                    .combinedClickable(onClick = { if(selected != null) { if(!video.externalReadOnly) toggle(video.uri) } else onOpen(index) }, onLongClick = { if(selected != null) { if(!video.externalReadOnly) toggle(video.uri) } else manage(video) }),
+                    .combinedClickable(onClick = { if(selected != null) { if(!video.externalReadOnly) toggle(video.uri) } else onOpen(index) }, onLongClick = { if(!video.externalReadOnly) toggle(video.uri) }),
             ) {
                 FastVideoThumbnail(video, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 if(selected != null && !video.externalReadOnly) Checkbox(checked = video.uri in selected, onCheckedChange = { toggle(video.uri) }, modifier = Modifier.align(Alignment.TopStart))
+                if(selected == null) IconButton(onClick={manage(video)},modifier=Modifier.align(Alignment.TopEnd).padding(4.dp).size(34.dp).background(Color.Black.copy(alpha=.5f),CircleShape)){
+                    Icon(Icons.Filled.MoreVert,"视频管理",tint=Color.White,modifier=Modifier.size(20.dp))
+                }
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)

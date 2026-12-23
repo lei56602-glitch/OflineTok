@@ -36,6 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Alignment
 import android.net.Uri
 import androidx.compose.runtime.remember
@@ -79,7 +85,7 @@ internal fun PhotoGrid(
                     .build()
             }
             Box(Modifier.aspectRatio(1f).background(Color(0xFF202020))
-                .combinedClickable(onClick = { if(selected!=null) onToggle(value.uri) else onOpen(value) }, onLongClick = { if(selected!=null) onToggle(value.uri) else onManage(value) })) {
+                .combinedClickable(onClick = { if(selected!=null) onToggle(value.uri) else onOpen(value) }, onLongClick = { onToggle(value.uri) })) {
                 AsyncImage(
                     model = request, contentDescription = value.name,
                     contentScale = ContentScale.Crop,
@@ -87,6 +93,9 @@ internal fun PhotoGrid(
                     modifier = Modifier.fillMaxSize(),
                 )
                 if(selected!=null) Checkbox(checked = value.uri in selected, onCheckedChange = { onToggle(value.uri) }, modifier = Modifier.align(Alignment.TopStart))
+                else IconButton(onClick={onManage(value)},modifier=Modifier.align(Alignment.TopEnd).padding(4.dp).size(32.dp).background(Color.Black.copy(alpha=.5f),CircleShape)){
+                    Icon(Icons.Filled.MoreVert,"图片管理",tint=Color.White,modifier=Modifier.size(19.dp))
+                }
             }
         }
     }

@@ -17,7 +17,7 @@ internal enum class EditTool(val label:String) {
     Ruler("标尺"), Text("文字"), Mosaic("马赛克"), Erase("橡皮"), Adjust("调整标注"), Sample("吸管"), Crop("裁剪")
 }
 internal data class EditMark(val tool:EditTool,val points:List<Offset>,val color:Int,val width:Float,
-    val label:String="",val textSize:Float=.045f)
+    val label:String="",val textSize:Float=.045f,val rotation:Float=0f,val bold:Boolean=true,val textBackground:Boolean=false)
 internal data class PhotoEditState(val bitmap:Bitmap,val marks:List<EditMark> = emptyList(),
     val filter:String="原图",val brightness:Float=0f,val contrast:Float=1f,val saturation:Float=1f,val warmth:Float=0f)
 
@@ -74,7 +74,18 @@ internal object PhotoEditEngine {
                 p.setShadowLayer(p.textSize*.12f,1f,1f,Color.BLACK)
                 c.drawText(m.label,(a.x+b.x)/2,(a.y+b.y)/2-p.textSize*.5f,p)
             }
-            EditTool.Text->{p.style=Paint.Style.FILL;p.textSize=u*m.textSize;p.setShadowLayer(2f,1f,1f,Color.BLACK);c.drawText(m.label,a.x,a.y,p)}
+            EditTool.Text->{
+                p.style=Paint.Style.FILL;p.textSize=u*m.textSize;p.typeface=if(m.bold)Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                p.textAlign=Paint.Align.CENTER
+                val baseline=a.y-(p.ascent()+p.descent())/2
+                c.save();c.rotate(m.rotation,a.x,a.y)
+                if(m.textBackground){
+                    val half=p.measureText(m.label)/2;val pad=p.textSize*.22f
+                    val bg=Paint(Paint.ANTI_ALIAS_FLAG).apply{color=0xAA000000.toInt()}
+                    c.drawRoundRect(RectF(a.x-half-pad,baseline+p.ascent()-pad,a.x+half+pad,baseline+p.descent()+pad),pad,pad,bg)
+                }
+                p.setShadowLayer(p.textSize*.09f,1f,1f,Color.BLACK);c.drawText(m.label,a.x,baseline,p);c.restore()
+            }
             EditTool.Mosaic->{
                 p.style=Paint.Style.FILL
                 val block=(m.width*u*2).coerceAtLeast(u*.012f)

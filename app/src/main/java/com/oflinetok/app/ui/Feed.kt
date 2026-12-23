@@ -651,14 +651,10 @@ private fun VideoPage(
                 .pointerInput(item.id, timeline) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
-                        val side = when {
-                            down.position.x < size.width * .16f -> -1
-                            down.position.x > size.width * .84f -> 1
-                            else -> 0
-                        }
-                        if (side == 0) return@awaitEachGesture
+                        // Right-edge vertical drags belong to the video pager, not volume.
+                        if (down.position.x >= size.width * .16f) return@awaitEachGesture
                         var claimed = false
-                        val initial = if (side < 0) controls.brightness() else controls.volume()
+                        val initial = controls.brightness()
                         while (true) {
                             val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed || (change.isConsumed && !claimed)) break
@@ -668,8 +664,8 @@ private fun VideoPage(
                             if (claimed) {
                                 change.consume()
                                 val value = (initial - delta.y / size.height * 1.6f).coerceIn(0f, 1f)
-                                if (side < 0) controls.setBrightness(value) else controls.setVolume(value)
-                                adjustment = (if (side < 0) "亮度 " else "音量 ") + (value * 100).roundToInt() + "%"
+                                controls.setBrightness(value)
+                                adjustment = "亮度 " + (value * 100).roundToInt() + "%"
                                 adjustmentTick++
                             }
                         }

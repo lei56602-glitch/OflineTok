@@ -10,6 +10,8 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -58,7 +60,7 @@ private fun copyVerified(context:Context,media:BatchMedia,tree:Uri){
     }catch(t:Throwable){runCatching{DocumentsContract.deleteDocument(resolver,destination)};throw t}
 }
 
-/** Long press retains normal file management. Selection is explicit, so a tap cannot delete. */
+/** Long press selects immediately; file actions remain behind the overflow menu. */
 @Composable
 internal fun BatchMediaPanel(
     items:List<BatchMedia>,
@@ -73,6 +75,7 @@ internal fun BatchMediaPanel(
     val refresh by rememberUpdatedState(onRefresh)
     var selected by remember{mutableStateOf<Set<Uri>?>(null)}
     var operation by remember{mutableStateOf<BatchOperation?>(null)}
+    var menuOpen by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var progress by remember{mutableStateOf("")}
     var message by remember{mutableStateOf<String?>(null)}
@@ -127,14 +130,18 @@ internal fun BatchMediaPanel(
                 Text("已选 ${selected?.size?:0} 项",modifier=Modifier.weight(1f))
                 TextButton(onClick={selected=items.map{it.uri}.toSet()},enabled=!busy){Text("全选")}
                 TextButton(onClick={selected=null},enabled=!busy){Text("取消")}
+                Box {
+                    IconButton(onClick={menuOpen=true},enabled=!busy&&!selected.isNullOrEmpty()){Icon(Icons.Filled.MoreVert,"更多批量操作")}
+                    DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
+                        BatchOperation.entries.forEach{op->DropdownMenuItem(text={Text(op.label,color=if(op==BatchOperation.Delete)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)},
+                            onClick={menuOpen=false;operation=op})}
+                    }
+                }
             }
         }
-        if(selected!=null)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){
-            BatchOperation.entries.forEach{op->TextButton(enabled=!busy&&!selected.isNullOrEmpty(),onClick={operation=op}){
-                Text(op.label,color=if(op==BatchOperation.Delete)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-            }}
-        }
-        content(selected,{uri->selected=selected?.let{if(uri in it)it-uri else it+uri}},Modifier.weight(1f))
+        content(selected,{uri->
+            if(!busy)selected=selected?.let{if(uri in it)it-uri else it+uri}?:setOf(uri)
+        },Modifier.weight(1f))
     }
     operation?.let{op->
         val targets=items.filter{it.uri in selected.orEmpty()}.distinctBy{it.uri}
