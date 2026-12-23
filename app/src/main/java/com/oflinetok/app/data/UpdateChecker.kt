@@ -15,7 +15,7 @@ data class UpdateInfo(
 
 /** Looks up the newest GitHub release. This is the only thing the app ever does online. */
 object UpdateChecker {
-    const val REPO = "araluga/OflineTok"
+    const val REPO = "lei56602-glitch/OflineTok"
     const val REPO_URL = "https://github.com/$REPO"
 
     /** Blocking; call off the main thread. Returns null if the latest release has no APK. */

@@ -70,22 +70,22 @@ fun PermissionScreen(onRequest: () -> Unit) {
             modifier = Modifier.size(72.dp),
         )
         Spacer(Modifier.height(24.dp))
-        Text("Your videos, your feed", style = MaterialTheme.typography.headlineSmall)
+        Text("你的本地视频", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(12.dp))
         Text(
-            "OflineTok plays the videos from your gallery in a random, swipeable feed. " +
-                "Your videos and tags never leave your phone.",
+            "小李视频自动识别相册视频，支持上下滑动播放。" +
+                "视频和标签均保存在手机本地。",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(32.dp))
-        Button(onClick = onRequest) { Text("Allow access to videos") }
+        Button(onClick = onRequest) { Text("授权访问视频") }
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = {
             context.startActivity(
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                     .setData(Uri.fromParts("package", context.packageName, null)),
             )
-        }) { Text("Open app settings") }
+        }) { Text("打开应用设置") }
     }
 }

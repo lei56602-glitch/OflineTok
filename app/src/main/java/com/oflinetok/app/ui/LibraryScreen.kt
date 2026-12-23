@@ -48,10 +48,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 private data class LibraryTab(val title: String, val icon: ImageVector, val tint: Color)
 
 private val libraryTabs = listOf(
-    LibraryTab("Favorites", Icons.Filled.Star, TokGold),
-    LibraryTab("Liked", Icons.Filled.Favorite, TokPink),
-    LibraryTab("All", Icons.Filled.Apps, Color.White),
-    LibraryTab("Hidden", Icons.Filled.VisibilityOff, Color.White),
+    LibraryTab("收藏", Icons.Filled.Star, TokGold),
+    LibraryTab("已点赞", Icons.Filled.Favorite, TokPink),
+    LibraryTab("全部", Icons.Filled.Apps, Color.White),
+    LibraryTab("隐藏", Icons.Filled.VisibilityOff, Color.White),
 )
 
 private const val HIDDEN_TAB = 3
@@ -94,14 +94,14 @@ fun LibraryScreen(
         Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
             Row(Modifier.align(Alignment.CenterStart)) {
                 IconButton(onClick = { showBackup = true }) {
-                    Icon(Icons.Filled.SettingsBackupRestore, "Tag backup")
+                    Icon(Icons.Filled.SettingsBackupRestore, "标签备份")
                 }
                 IconButton(onClick = { showAbout = true }) {
-                    Icon(Icons.Outlined.Info, "About and updates")
+                    Icon(Icons.Outlined.Info, "关于与更新")
                 }
             }
             Text(
-                "My videos",
+                "我的视频",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -110,7 +110,7 @@ fun LibraryScreen(
                     CircularProgressIndicator(Modifier.padding(12.dp).padding(2.dp), strokeWidth = 2.dp)
                 } else {
                     IconButton(onClick = { vm.load(forceScan = true) }) {
-                        Icon(Icons.Filled.Refresh, "Search for videos again")
+                        Icon(Icons.Filled.Refresh, "重新扫描视频")
                     }
                 }
             }
@@ -122,16 +122,16 @@ fun LibraryScreen(
                 .padding(vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
-            Stat(videos.size, "Videos")
-            Stat(liked.size, "Likes")
-            Stat(favorites.size, "Favorites")
-            Stat(allTags.size, "Tags")
+            Stat(videos.size, "视频")
+            Stat(liked.size, "点赞")
+            Stat(favorites.size, "收藏")
+            Stat(allTags.size, "标签")
         }
 
         // Right after a reinstall there are no tags yet: point at the backup file.
         if (videos.isNotEmpty() && meta.values.all { it.isEmpty }) {
             Text(
-                "Reinstalled OflineTok? Tap to restore your tags from the backup in Download/OflineTok.",
+                "重新安装了小李视频？点击从 Download/OflineTok 备份恢复标签。",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -154,7 +154,7 @@ fun LibraryScreen(
 
         if (partialOnly) {
             Text(
-                "You gave access to selected videos only. Tap to choose more.",
+                "目前仅授权访问部分视频，点击选择更多或授权全部视频。",
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -187,9 +187,9 @@ fun LibraryScreen(
             HiddenSection(vm)
         } else if (shown.isEmpty()) {
             when (tab) {
-                0 -> EmptyMessage("No favorites yet", "Tap the star on a video to save it here.")
-                1 -> EmptyMessage("No liked videos yet", "Tap the heart, or double-tap a video, to like it.")
-                else -> EmptyMessage("No videos found", "Videos in your gallery will show up here.")
+                0 -> EmptyMessage("暂无收藏", "点击视频上的星标即可收藏。")
+                1 -> EmptyMessage("暂无点赞", "点击视频上的爱心即可点赞。")
+                else -> EmptyMessage("未找到视频", "相册视频会自动显示在这里。")
             }
         } else {
             VideoGrid(

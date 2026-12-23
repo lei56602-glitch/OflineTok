@@ -1,5 +1,22 @@
 package com.oflinetok.app.ui
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,9 +57,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.oflinetok.app.data.VideoRepository
 
 private enum class Tab(val label: String, val selected: ImageVector, val unselected: ImageVector) {
-    Home("Home", Icons.Filled.Home, Icons.Outlined.Home),
-    Search("Search", Icons.Filled.Search, Icons.Outlined.Search),
-    Library("Me", Icons.Filled.Person, Icons.Outlined.Person),
+    Home("首页", Icons.Filled.Home, Icons.Outlined.Home),
+    Videos("视频列表", Icons.Filled.List, Icons.Filled.List),
+    Search("搜索", Icons.Filled.Search, Icons.Outlined.Search),
+    Library("我的", Icons.Filled.Person, Icons.Outlined.Person),
 }
 
 @Composable
@@ -79,7 +97,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
             onDismissRequest = vm::dismissRestoreMessage,
             title = { Text(msg.title) },
             text = { Text(msg.body) },
-            confirmButton = { TextButton(onClick = vm::dismissRestoreMessage) { Text("OK") } },
+            confirmButton = { TextButton(onClick = vm::dismissRestoreMessage) { Text("确定") } },
         )
     }
 
@@ -110,13 +128,47 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
     val openedFeed by vm.openedFeed.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
 
-    BackHandler(enabled = openedFeed == null && tab != Tab.Home) { tab = Tab.Home }
+    var controlsHidden by remember { mutableStateOf(false) }
+    var landscape by remember { mutableStateOf(false) }
+    val activity = context as? Activity
+    LaunchedEffect(tab, openedFeed) {
+        controlsHidden = false
+        landscape = false
+    }
+    DisposableEffect(activity, landscape) {
+        val previous = activity?.requestedOrientation
+        if (landscape) activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        onDispose {
+            if (landscape && previous != null) activity?.requestedOrientation = previous
+        }
+    }
+    val immersive = controlsHidden || landscape
+    DisposableEffect(activity, immersive) {
+        val controller = activity?.let { WindowCompat.getInsetsController(it.window, it.window.decorView) }
+        if (immersive) {
+            controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose { if (immersive) controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+    val toggleLandscape: () -> Unit = {
+        landscape = !landscape
+        controlsHidden = landscape
+    }
+    BackHandler(enabled = landscape || controlsHidden || openedFeed != null || tab != Tab.Home) {
+        when {
+            landscape -> { landscape = false; controlsHidden = false }
+            controlsHidden -> controlsHidden = false
+            openedFeed != null -> vm.closeFeed()
+            else -> tab = Tab.Home
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Scaffold(
             containerColor = Color.Black,
             bottomBar = {
-                NavigationBar(containerColor = Color.Black) {
+                if (!immersive) NavigationBar(containerColor = Color.Black) {
                     Tab.entries.forEach { t ->
                         NavigationBarItem(
                             selected = tab == t,
@@ -140,7 +192,13 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (tab) {
-                    Tab.Home -> HomeFeed(vm, active = openedFeed == null)
+                    Tab.Home -> HomeFeed(
+                        vm, active = openedFeed == null,
+                        controlsVisible = !controlsHidden, landscape = landscape,
+                        onToggleControls = { controlsHidden = !controlsHidden },
+                        onToggleLandscape = toggleLandscape,
+                    )
+                    Tab.Videos -> AllVideosScreen(vm)
                     Tab.Search -> SearchScreen(vm)
                     Tab.Library -> LibraryScreen(
                         vm = vm,
@@ -153,8 +211,39 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         }
 
         openedFeed?.let { request ->
-            BackHandler { vm.closeFeed() }
-            OpenedFeed(vm, request)
+            OpenedFeed(
+                vm, request, controlsVisible = !controlsHidden, landscape = landscape,
+                onToggleControls = { controlsHidden = !controlsHidden },
+                onToggleLandscape = toggleLandscape,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AllVideosScreen(vm: AppViewModel) {
+    val videos by vm.visibleVideos.collectAsStateWithLifecycle()
+    val meta by vm.meta.collectAsStateWithLifecycle()
+    val loading by vm.loading.collectAsStateWithLifecycle()
+    val scanning by vm.scanning.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("全部视频（${videos.size}）", style = MaterialTheme.typography.titleLarge)
+            IconButton(onClick = { vm.load(forceScan = true) }, enabled = !loading && !scanning) {
+                Icon(Icons.Filled.Refresh, "重新扫描")
+            }
+        }
+        if (videos.isEmpty()) {
+            EmptyMessage(
+                if (loading || scanning) "正在扫描视频…" else "暂无视频",
+                "授权后自动识别手机本地视频，无需手动导入。",
+            )
+        } else {
+            VideoGrid(videos, meta, onOpen = { index -> vm.openFeed("全部视频", videos, index) })
         }
     }
 }

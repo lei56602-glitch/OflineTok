@@ -10,6 +10,10 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.media3.common.VideoSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -108,9 +112,12 @@ private val overlayText = TextStyle(
     shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 6f),
 )
 
-/** The endless, shuffled Home feed: all videos ("For You") or the saved tag/folder filter. */
+/** The endless, shuffled Home feed: all videos ("推荐") or the saved tag/folder filter. */
 @Composable
-fun HomeFeed(vm: AppViewModel, active: Boolean) {
+fun HomeFeed(
+    vm: AppViewModel, active: Boolean, controlsVisible: Boolean, landscape: Boolean,
+    onToggleControls: () -> Unit, onToggleLandscape: () -> Unit,
+) {
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val videos by vm.videos.collectAsStateWithLifecycle()
     val visibleVideos by vm.visibleVideos.collectAsStateWithLifecycle()
@@ -135,22 +142,22 @@ fun HomeFeed(vm: AppViewModel, active: Boolean) {
             modifier = Modifier.align(Alignment.Center),
         )
         IconButton(onClick = vm::reshuffle, modifier = Modifier.align(Alignment.CenterEnd)) {
-            Icon(Icons.Filled.Shuffle, "Shuffle", tint = Color.White)
+            Icon(Icons.Filled.Shuffle, "随机播放", tint = Color.White)
         }
     }
 
     when {
         !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         videos.isEmpty() -> EmptyMessage(
-            "No videos found",
-            "Record or download some videos, then come back. They'll show up here automatically.",
+            "未找到视频",
+            "拍摄或下载视频后返回，系统会自动识别。",
         )
         vm.mainFeed.isEmpty() -> Box(Modifier.fillMaxSize()) {
             // The filter matches nothing (e.g. its tags were removed), or every video is hidden.
             EmptyMessage(
-                "Nothing to show",
-                if (filterActive) "No videos match ${filter.label()}. Tap it above to change the filter."
-                else "All your videos are hidden. Find them in Me → Hidden.",
+                "暂无可播放视频",
+                if (filterActive) "没有符合 ${filter.label()} 的视频，点击上方修改筛选。"
+                else "所有视频已隐藏，请在我的 → 隐藏中查看。",
             )
             Box(
                 Modifier
@@ -167,6 +174,8 @@ fun HomeFeed(vm: AppViewModel, active: Boolean) {
                 items = vm.mainFeed,
                 initialPage = vm.mainFeedPage.coerceAtMost(vm.mainFeed.lastIndex),
                 active = active && !picking,
+                controlsVisible = controlsVisible, landscape = landscape,
+                onToggleControls = onToggleControls, onToggleLandscape = onToggleLandscape,
                 onPageSettled = { page, count ->
                     vm.mainFeedPage = page
                     vm.extendMainFeed(page, count)
@@ -208,7 +217,7 @@ private fun HomeTabs(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        HomeTab("For You", selected = !filterActive, onClick = onForYou)
+        HomeTab("推荐", selected = !filterActive, onClick = onForYou)
         Text("|", style = overlayText.copy(color = Color.White.copy(alpha = 0.4f), fontSize = 16.sp))
         HomeTab(filter.label(), selected = filterActive, onClick = onFilterTab, dropdown = true)
     }
@@ -236,7 +245,7 @@ private fun HomeTab(label: String, selected: Boolean, onClick: () -> Unit, dropd
                 modifier = Modifier.widthIn(max = 140.dp),
             )
             if (dropdown) {
-                Icon(Icons.Filled.ArrowDropDown, "Choose filter", tint = color, modifier = Modifier.size(20.dp))
+                Icon(Icons.Filled.ArrowDropDown, "选择筛选条件", tint = color, modifier = Modifier.size(20.dp))
             }
         }
         Spacer(Modifier.height(3.dp))
@@ -250,7 +259,10 @@ private fun HomeTab(label: String, selected: Boolean, onClick: () -> Unit, dropd
 
 /** A finite feed opened from search, a tag, or the library. Shown above everything else. */
 @Composable
-fun OpenedFeed(vm: AppViewModel, request: FeedRequest) {
+fun OpenedFeed(
+    vm: AppViewModel, request: FeedRequest, controlsVisible: Boolean, landscape: Boolean,
+    onToggleControls: () -> Unit, onToggleLandscape: () -> Unit,
+) {
     Box(
         Modifier
             .fillMaxSize()
@@ -262,11 +274,13 @@ fun OpenedFeed(vm: AppViewModel, request: FeedRequest) {
                 items = request.items,
                 initialPage = request.startIndex,
                 active = true,
+                controlsVisible = controlsVisible, landscape = landscape,
+                onToggleControls = onToggleControls, onToggleLandscape = onToggleLandscape,
                 showHidden = request.showHidden,
                 onPageSettled = { _, _ -> },
             ) {
                 IconButton(onClick = vm::closeFeed, modifier = Modifier.align(Alignment.CenterStart)) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
                 }
                 Text(
                     request.title,
@@ -290,6 +304,10 @@ private fun VideoFeed(
     active: Boolean,
     onPageSettled: (page: Int, count: Int) -> Unit,
     showHidden: Boolean = false,
+    controlsVisible: Boolean,
+    landscape: Boolean,
+    onToggleControls: () -> Unit,
+    onToggleLandscape: () -> Unit,
     topBar: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
@@ -315,8 +333,15 @@ private fun VideoFeed(
     var loadedPage by remember { mutableIntStateOf(-1) }
     var renderedPage by remember { mutableIntStateOf(-1) }
     var errorPage by remember { mutableIntStateOf(-1) }
+    var videoAspect by remember { mutableFloatStateOf(0f) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoAspect = if (videoSize.height > 0)
+                    videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                else 0f
+            }
+
             override fun onRenderedFirstFrame() {
                 renderedPage = loadedPage
             }
@@ -342,6 +367,9 @@ private fun VideoFeed(
     LaunchedEffect(settledPage, current?.id) {
         userPaused = false
         loadedPage = settledPage
+        renderedPage = -1
+        errorPage = -1
+        videoAspect = 0f
         if (current != null) {
             player.setMediaItem(MediaItem.fromUri(current.uri))
             player.prepare()
@@ -374,7 +402,11 @@ private fun VideoFeed(
                 paused = isCurrent && userPaused,
                 onTogglePause = { userPaused = !userPaused },
                 onLike = { vm.toggleLike(item.id) },
-                onDoubleTapLike = { vm.like(item.id) },
+                controlsVisible = controlsVisible,
+                landscape = landscape,
+                videoAspect = if (isCurrent) videoAspect else 0f,
+                onToggleControls = onToggleControls,
+                onToggleLandscape = onToggleLandscape,
                 onFavorite = { vm.toggleFavorite(item.id) },
                 onEditTags = { tagEditorFor = item },
                 aiTags = aiTags[item.id].orEmpty(),
@@ -386,8 +418,8 @@ private fun VideoFeed(
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
                         val result = snackbar.showSnackbar(
-                            message = if (nowBlocked) "Video hidden. Find it in Me → Hidden." else "Video will show again.",
-                            actionLabel = "Undo",
+                            message = if (nowBlocked) "已隐藏视频，可在我的 → 隐藏中查看。" else "视频已恢复显示。",
+                            actionLabel = "撤销",
                             duration = SnackbarDuration.Short,
                         )
                         if (result == SnackbarResult.ActionPerformed) vm.setBlocked(item.id, !nowBlocked)
@@ -400,7 +432,7 @@ private fun VideoFeed(
             )
         }
 
-        Box(
+        if (controlsVisible) Box(
             Modifier
                 .fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent)))
@@ -456,7 +488,11 @@ private fun VideoPage(
     paused: Boolean,
     onTogglePause: () -> Unit,
     onLike: () -> Unit,
-    onDoubleTapLike: () -> Unit,
+    controlsVisible: Boolean,
+    landscape: Boolean,
+    videoAspect: Float,
+    onToggleControls: () -> Unit,
+    onToggleLandscape: () -> Unit,
     onFavorite: () -> Unit,
     onEditTags: () -> Unit,
     aiTags: List<String>,
@@ -465,24 +501,13 @@ private fun VideoPage(
     onToggleBlocked: () -> Unit,
     onTagClick: (String) -> Unit,
 ) {
-    var heartAt by remember { mutableStateOf(Offset.Zero) }
-    var heartKey by remember { mutableIntStateOf(0) }
+    val toggleControls by rememberUpdatedState(onToggleControls)
+    val togglePause by rememberUpdatedState(onTogglePause)
+    var scrubPosition by remember(item.id) { mutableStateOf<Long?>(null) }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(item.id) {
-                detectTapGestures(
-                    onTap = { onTogglePause() },
-                    onDoubleTap = { pos ->
-                        heartAt = pos
-                        heartKey++
-                        onDoubleTapLike()
-                    },
-                )
-            },
-    ) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val screenHeight = maxHeight
+        val screenWidth = maxWidth
         if (player != null) {
             AndroidView(
                 factory = { ctx ->
@@ -513,16 +538,53 @@ private fun VideoPage(
             )
         }
 
+        if (player != null) Box(
+            Modifier.fillMaxSize()
+                .pointerInput(item.id, player) {
+                    detectTapGestures(
+                        onTap = { toggleControls() },
+                        onDoubleTap = { togglePause() },
+                    )
+                }
+                .pointerInput(item.id, player) {
+                    var startPosition = 0L
+                    var accumulated = 0f
+                    var length = 0L
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            length = player.duration.coerceAtLeast(0L)
+                            startPosition = player.currentPosition
+                            accumulated = 0f
+                            if (length > 0L) scrubPosition = startPosition
+                        },
+                        onHorizontalDrag = { change, amount ->
+                            change.consume()
+                            if (length > 0L && size.width > 0) {
+                                accumulated += amount
+                                val range = minOf(length, 120_000L)
+                                scrubPosition = (startPosition + (accumulated / size.width * range).toLong())
+                                    .coerceIn(0L, length)
+                            }
+                        },
+                        onDragEnd = {
+                            scrubPosition?.let { player.seekTo(it) }
+                            scrubPosition = null
+                        },
+                        onDragCancel = { scrubPosition = null },
+                    )
+                },
+        )
+
         if (playError) {
             Text(
-                "Can't play this video",
+                "无法播放此视频",
                 style = overlayText,
                 modifier = Modifier.align(Alignment.Center),
             )
         } else if (paused) {
             Icon(
                 Icons.Filled.PlayArrow,
-                contentDescription = "Paused",
+                contentDescription = "已暂停",
                 tint = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -530,11 +592,8 @@ private fun VideoPage(
             )
         }
 
-        if (heartKey > 0) {
-            key(heartKey) { BurstHeart(heartAt) }
-        }
-
         // Bottom shade for legibility of the caption.
+        if (controlsVisible && !landscape) {
         Box(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -596,28 +655,50 @@ private fun VideoPage(
             SideAction(
                 icon = if (meta.liked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                 tint = if (meta.liked) TokPink else Color.White,
-                label = if (meta.liked) "Liked" else "Like",
+                label = if (meta.liked) "已点赞" else "点赞",
                 onClick = onLike,
             )
             SideAction(
                 icon = if (meta.favorite) Icons.Filled.Star else Icons.Filled.StarBorder,
                 tint = if (meta.favorite) TokGold else Color.White,
-                label = "Favorite",
+                label = "收藏",
                 onClick = onFavorite,
             )
             SideAction(
                 icon = Icons.Filled.Tag,
                 tint = if (meta.tags.isNotEmpty()) TokCyan else Color.White,
-                label = if (meta.tags.isEmpty()) "Tag" else "${meta.tags.size} tags",
+                label = if (meta.tags.isEmpty()) "标签" else "${meta.tags.size} 个标签",
                 onClick = onEditTags,
             )
             MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked)
         }
 
-        if (player != null) {
-            SeekBar(
-                player = player,
-                modifier = Modifier.align(Alignment.BottomCenter),
+        }
+        if (controlsVisible && player != null) {
+            SeekBar(player = player, modifier = Modifier.align(Alignment.BottomCenter))
+            if (landscape || videoAspect > 1.05f) {
+                val buttonOffset = if (landscape) 0.dp else
+                    ((screenHeight + screenWidth / videoAspect) / 2 - 4.dp)
+                        .coerceIn(0.dp, (screenHeight - 48.dp).coerceAtLeast(0.dp))
+                IconButton(
+                    onClick = onToggleLandscape,
+                    modifier = if (landscape) Modifier.align(Alignment.BottomEnd).padding(bottom = 24.dp)
+                        else Modifier.align(Alignment.TopCenter).offset(y = buttonOffset),
+                ) {
+                    Icon(
+                        if (landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                        if (landscape) "退出横屏" else "横屏全屏",
+                        tint = Color.White,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+            }
+        }
+        scrubPosition?.let { position ->
+            Text(
+                "${formatDuration(position)} / ${formatDuration(player?.duration?.coerceAtLeast(0L) ?: 0L)}",
+                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)).padding(12.dp),
+                style = overlayText.copy(fontSize = 18.sp),
             )
         }
     }
@@ -643,29 +724,29 @@ private fun AiTagDialog(
         text = {
             Column {
                 Text(
-                    "The AI added this tag. It's kept apart from your own tags.",
+                    "此标签由 AI 添加，与手动标签分开保存。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                TextButton(onClick = then(onRight)) { Text("Right \u2013 make it my tag") }
-                TextButton(onClick = then(onWrong)) { Text("Wrong for this video") }
-                TextButton(onClick = then(onNever)) { Text("Never suggest #$tag") }
-                TextButton(onClick = then(onShowAll)) { Text("Show all videos with #$tag") }
+                TextButton(onClick = then(onRight)) { Text("正确，设为我的标签") }
+                TextButton(onClick = then(onWrong)) { Text("此视频标签不正确") }
+                TextButton(onClick = then(onNever)) { Text("不再推荐 #$tag") }
+                TextButton(onClick = then(onShowAll)) { Text("查看带有 #$tag 的所有视频") }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
-/** The ⋮ button: Share and "Don't show this video again". */
+/** The ⋮ button: Share and "不再显示此视频". */
 @Composable
 private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
-        SideAction(icon = Icons.Filled.MoreVert, tint = Color.White, label = "More", onClick = { open = true })
+        SideAction(icon = Icons.Filled.MoreVert, tint = Color.White, label = "更多", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             DropdownMenuItem(
-                text = { Text("Share") },
+                text = { Text("分享") },
                 leadingIcon = { Icon(Icons.Filled.Share, null) },
                 onClick = {
                     open = false
@@ -673,7 +754,7 @@ private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: 
                 },
             )
             DropdownMenuItem(
-                text = { Text(if (blocked) "Show this video again" else "Don't show this video again") },
+                text = { Text(if (blocked) "恢复显示此视频" else "不再显示此视频") },
                 leadingIcon = {
                     Icon(if (blocked) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, null)
                 },
