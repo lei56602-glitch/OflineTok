@@ -1,0 +1,257 @@
+package com.oflinetok.app.gallery
+
+import android.app.Activity
+import android.content.Intent
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    var permitted by remember { mutableStateOf(hasPhotoPermission(context)) }
+    var partial by remember { mutableStateOf(hasPartialPhotoAccess(context)) }
+    var revision by remember { mutableIntStateOf(0) }
+    var photos by remember { mutableStateOf<List<GalleryPhoto>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf(false) }
+    var albumId by remember { mutableStateOf<String?>(null) }
+    var opened by remember { mutableStateOf<Uri?>(null) }
+    var manage by remember { mutableStateOf<GalleryPhoto?>(null) }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        permitted = hasPhotoPermission(context)
+        partial = hasPartialPhotoAccess(context)
+        revision++
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        permitted = hasPhotoPermission(context)
+        partial = hasPartialPhotoAccess(context)
+        revision++
+    }
+    DisposableEffect(permitted) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) { revision++ }
+        }
+        val registered = permitted && runCatching {
+            context.contentResolver.registerContentObserver(GalleryRepository.collection, true, observer)
+        }.isSuccess
+        onDispose { if (registered) context.contentResolver.unregisterContentObserver(observer) }
+    }
+    LaunchedEffect(permitted, revision) {
+        if (!permitted) {
+            photos = emptyList()
+            loading = false
+            opened = null
+            return@LaunchedEffect
+        }
+        if (photos.isEmpty()) loading = true
+        delay(80)
+        val result = withContext(Dispatchers.IO) { runCatching { GalleryRepository.photos(context) } }
+        result.onSuccess { photos = it; error = false }.onFailure { error = true }
+        loading = false
+    }
+
+    val viewerOpen = opened != null
+    val viewerCallback by rememberUpdatedState(onViewerOpen)
+    LaunchedEffect(viewerOpen) { viewerCallback(viewerOpen) }
+    DisposableEffect(Unit) { onDispose { viewerCallback(false) } }
+
+    val albums = remember(photos) { photos.groupBy { it.albumId }.entries.sortedByDescending { it.value.size } }
+    val shown = remember(photos, albumId) { if (albumId == null) photos else photos.filter { it.albumId == albumId } }
+    BackHandler(enabled = viewerOpen || albumId != null) {
+        if (viewerOpen) opened = null else albumId = null
+    }
+    if (!permitted) {
+        Column(Modifier.fillMaxSize().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Text("图片相册", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(12.dp))
+            Text("仅扫描手机中的图片，不读取视频。授权后自动显示图片，无需手动导入。")
+            Spacer(Modifier.height(20.dp))
+            Button(onClick = { launcher.launch(photoPermissions) }) { Text("授权访问图片") }
+            TextButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            }) { Text("打开应用设置") }
+        }
+    } else if (viewerOpen && shown.isNotEmpty()) {
+        PhotoViewer(shown, opened, onPage = { opened = it.uri }, onBack = { opened = null }, onManage = { manage = it })
+    } else {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("图片（${photos.size}）", style = MaterialTheme.typography.titleLarge)
+                IconButton(onClick = { revision++ }) { Icon(Icons.Filled.Refresh, "刷新图片") }
+            }
+            if (partial) TextButton(onClick = { launcher.launch(photoPermissions) }) {
+                Text("目前仅授权部分图片，点击选择更多")
+            }
+            LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(selected = albumId == null, onClick = { albumId = null }, label = { Text("全部图片") }) }
+                items(albums, key = { it.key }) { album ->
+                    FilterChip(selected = albumId == album.key, onClick = { albumId = album.key },
+                        label = { Text("${album.value.first().album}（${album.value.size}）") })
+                }
+            }
+            if (shown.isEmpty()) {
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    when {
+                        loading -> CircularProgressIndicator()
+                        error -> Text("读取图片失败，请检查图片权限")
+                        else -> Text("暂无图片")
+                    }
+                }
+            } else {
+                PhotoGrid(shown, onOpen = { opened = it.uri }, onManage = { manage = it }, modifier = Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+    }
+    PhotoFileActions(
+        photo = manage,
+        onDismiss = { manage = null },
+        onChanged = { photo, name ->
+            if (name == null) {
+                val previousIndex = shown.indexOfFirst { it.uri == photo.uri }
+                val remaining = shown.filterNot { it.uri == photo.uri }
+                photos = photos.filterNot { it.uri == photo.uri }
+                if (opened == photo.uri) opened = remaining.getOrNull(previousIndex.coerceIn(0, (remaining.size - 1).coerceAtLeast(0)))?.uri
+            } else {
+                photos = photos.map { if (it.uri == photo.uri) it.copy(name = name) else it }
+            }
+            revision++
+        },
+    )
+}
+
+@Composable
+private fun PhotoViewer(
+    photos: List<GalleryPhoto>,
+    opened: Uri?,
+    onPage: (GalleryPhoto) -> Unit,
+    onBack: () -> Unit,
+    onManage: (GalleryPhoto) -> Unit,
+) {
+    val context = LocalContext.current
+    val state = rememberPagerState(initialPage = photos.indexOfFirst { it.uri == opened }.coerceAtLeast(0)) { photos.size }
+    var chrome by remember { mutableStateOf(true) }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var details by remember { mutableStateOf(false) }
+    val current = photos.getOrNull(state.settledPage) ?: photos.firstOrNull() ?: return
+    val pageCallback by rememberUpdatedState(onPage)
+    val backCallback by rememberUpdatedState(onBack)
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        val next = (scale * zoom).coerceIn(1f, 5f)
+        scale = next
+        offset = if (next <= 1f) Offset.Zero else offset + pan
+    }
+    LaunchedEffect(state.settledPage, current.uri) {
+        scale = 1f
+        offset = Offset.Zero
+        pageCallback(current)
+    }
+    BackHandler {
+        if (details) details = false
+        else if (scale > 1f) { scale = 1f; offset = Offset.Zero }
+        else backCallback()
+    }
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        HorizontalPager(state = state, userScrollEnabled = scale <= 1.01f, modifier = Modifier.fillMaxSize()) { index ->
+            val photo = photos.getOrNull(index) ?: return@HorizontalPager
+            val selected = index == state.settledPage
+            val request = remember(photo.uri, photo.dateModified, photo.size) {
+                ImageRequest.Builder(context).data(photo.uri).size(2048, 2048).crossfade(false).build()
+            }
+            Box(Modifier.fillMaxSize()
+                .pointerInput(photo.uri) {
+                    detectTapGestures(
+                        onTap = { chrome = !chrome },
+                        onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; offset = Offset.Zero },
+                    )
+                }
+                .transformable(state = transform, canPan = { scale > 1.01f }),
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(request, photo.name, contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = if (selected) scale else 1f
+                        scaleY = if (selected) scale else 1f
+                        translationX = if (selected) offset.x else 0f
+                        translationY = if (selected) offset.y else 0f
+                    })
+            }
+        }
+        if (chrome) {
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()
+                .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
+                Column(Modifier.weight(1f)) {
+                    Text(current.name, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${state.settledPage + 1}/${photos.size}", color = Color.LightGray, style = MaterialTheme.typography.bodySmall)
+                }
+                IconButton(onClick = { details = true }) { Icon(Icons.Filled.Info, "图片信息", tint = Color.White) }
+                IconButton(onClick = {
+                    val share = Intent(Intent.ACTION_SEND).setType(current.mimeType).putExtra(Intent.EXTRA_STREAM, current.uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    runCatching { context.startActivity(Intent.createChooser(share, "分享图片")) }
+                }) { Icon(Icons.Filled.Share, "分享图片", tint = Color.White) }
+                IconButton(onClick = { onManage(current) }) { Icon(Icons.Filled.MoreVert, "图片管理", tint = Color.White) }
+            }
+        }
+    }
+    if (details) AlertDialog(
+        onDismissRequest = { details = false }, title = { Text("图片信息") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("文件名：${current.name}")
+                Text("相册：${current.album}")
+                Text("分辨率：${current.width} × ${current.height}")
+                Text("大小：${String.format(Locale.CHINA, "%.2f", current.size / 1048576.0)} MB")
+                Text("修改时间：${SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(Date(current.dateModified * 1000))}")
+            }
+        },
+        confirmButton = { TextButton(onClick = { details = false }) { Text("确定") } },
+    )
+}

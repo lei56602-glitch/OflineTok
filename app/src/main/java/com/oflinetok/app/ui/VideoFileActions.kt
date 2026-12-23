@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.media.MediaScannerConnection
 import android.os.Build
+import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,20 +31,22 @@ import java.nio.file.Files
 internal val LocalVideoFileActions = staticCompositionLocalOf<(VideoItem) -> Unit> { {} }
 
 private data class FileOperation(val video: VideoItem, val name: String? = null)
-private sealed interface FileOutcome {
+internal sealed interface FileOutcome {
     data class Done(val name: String?) : FileOutcome
     data class Consent(val sender: IntentSender, val deletedBySystem: Boolean) : FileOutcome
     data class Failed(val message: String) : FileOutcome
 }
 
-private fun perform(context: Context, op: FileOperation, alreadyAuthorized: Boolean = false): FileOutcome {
+private fun perform(context: Context, op: FileOperation, alreadyAuthorized: Boolean = false): FileOutcome =
+    performMediaFile(context, op.video.uri, op.name, alreadyAuthorized)
+
+/** Shared filesystem operation only; photos and videos keep separate models and collections. */
+internal fun performMediaFile(context: Context, uri: Uri, name: String?, alreadyAuthorized: Boolean = false): FileOutcome {
     val resolver = context.contentResolver
-    val uri = op.video.uri
-    val name = op.name
     try {
         if (uri.scheme == "file") {
             val old = File(requireNotNull(uri.path))
-            require(old.isFile) { "原视频不存在或无法访问" }
+            require(old.isFile) { "原文件不存在或无法访问" }
             if (name == null) {
                 check(old.delete()) { "无法删除原文件，请检查存储权限" }
                 MediaScannerConnection.scanFile(context, arrayOf(old.path), null, null)
@@ -67,7 +70,7 @@ private fun perform(context: Context, op: FileOperation, alreadyAuthorized: Bool
         }
         return FileOutcome.Done(actual ?: name)
     } catch (e: SecurityException) {
-        if (alreadyAuthorized || uri.scheme != "content") return FileOutcome.Failed("没有权限修改此视频")
+        if (alreadyAuthorized || uri.scheme != "content") return FileOutcome.Failed("没有权限修改此文件")
         return try {
             when {
                 Build.VERSION.SDK_INT >= 30 -> {

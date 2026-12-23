@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.PhotoLibrary
+import com.oflinetok.app.gallery.GalleryScreen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +61,8 @@ import com.oflinetok.app.data.VideoRepository
 
 private enum class Tab(val label: String, val selected: ImageVector, val unselected: ImageVector) {
     Home("首页", Icons.Filled.Home, Icons.Outlined.Home),
-    Videos("视频列表", Icons.Filled.List, Icons.Filled.List),
+    Videos("视频", Icons.Filled.List, Icons.Filled.List),
+    Photos("图片", Icons.Filled.PhotoLibrary, Icons.Filled.PhotoLibrary),
     Search("搜索", Icons.Filled.Search, Icons.Outlined.Search),
     Library("我的", Icons.Filled.Person, Icons.Outlined.Person),
 }
@@ -102,31 +105,25 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         )
     }
 
-    if (!permitted) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            PermissionScreen(onRequest = { launcher.launch(videoPermissions) })
-        }
-        return
-    }
-
+    // Photo permissions and queries are independent; a denied video permission must not block photos.
     // Analyze videos for smart features in the background while the app is open.
     val ai: AiViewModel = viewModel()
     val aiReady = ai.state.collectAsStateWithLifecycle().value is AiState.Ready
     val visibleVideos by vm.visibleVideos.collectAsStateWithLifecycle()
     val tagNames = vm.allTags.collectAsStateWithLifecycle().value.map { it.tag }
-    LaunchedEffect(aiReady, visibleVideos) {
-        if (aiReady) {
+    LaunchedEffect(permitted, aiReady, visibleVideos) {
+        if (permitted && aiReady) {
             delay(2000) // Give the initial video list and visible covers priority over AI indexing.
             ai.index(visibleVideos)
         }
     }
-    LaunchedEffect(aiReady, tagNames) { if (aiReady) ai.prepareTags(tagNames) }
+    LaunchedEffect(permitted, aiReady, tagNames) { if (permitted && aiReady) ai.prepareTags(tagNames) }
     val aiVersion by ai.version.collectAsStateWithLifecycle()
     val tagSignature by vm.tagSignature.collectAsStateWithLifecycle()
     val neverAi by vm.neverAiTags.collectAsStateWithLifecycle()
     val visibleIds = remember(visibleVideos) { visibleVideos.map { it.id } }
-    LaunchedEffect(aiReady, aiVersion, tagSignature, visibleIds, neverAi) {
-        ai.retag(vm.meta.value, visibleVideos, neverAi)
+    LaunchedEffect(permitted, aiReady, aiVersion, tagSignature, visibleIds, neverAi) {
+        if (permitted && aiReady) ai.retag(vm.meta.value, visibleVideos, neverAi)
     }
     val computedAiTags by ai.aiTags.collectAsStateWithLifecycle()
     LaunchedEffect(computedAiTags) { vm.setAiTags(computedAiTags) }
@@ -134,12 +131,14 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
     val openedFeed by vm.openedFeed.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(Tab.Home) }
 
+    var photoViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
     var landscape by remember { mutableStateOf(false) }
     val activity = context as? Activity
     LaunchedEffect(tab, openedFeed) {
         controlsHidden = false
         landscape = false
+        if (tab != Tab.Photos) photoViewerOpen = false
     }
     DisposableEffect(activity, landscape) {
         val previous = activity?.requestedOrientation
@@ -148,7 +147,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
             if (landscape && previous != null) activity?.requestedOrientation = previous
         }
     }
-    val immersive = controlsHidden || landscape
+    val immersive = controlsHidden || landscape || (tab == Tab.Photos && photoViewerOpen)
     DisposableEffect(activity, immersive) {
         val controller = activity?.let { WindowCompat.getInsetsController(it.window, it.window.decorView) }
         if (immersive) {
@@ -198,7 +197,9 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
             },
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
-                when (tab) {
+                if (tab != Tab.Photos && !permitted) {
+                    PermissionScreen(onRequest = { launcher.launch(videoPermissions) })
+                } else when (tab) {
                     Tab.Home -> HomeFeed(
                         vm, active = openedFeed == null,
                         controlsVisible = !controlsHidden, landscape = landscape,
@@ -206,6 +207,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
                         onToggleLandscape = toggleLandscape,
                     )
                     Tab.Videos -> AllVideosScreen(vm)
+                    Tab.Photos -> GalleryScreen(onViewerOpen = { photoViewerOpen = it })
                     Tab.Search -> SearchScreen(vm)
                     Tab.Library -> LibraryScreen(
                         vm = vm,
@@ -217,7 +219,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
             }
         }
 
-        openedFeed?.let { request ->
+        if (tab != Tab.Photos && permitted) openedFeed?.let { request ->
             OpenedFeed(
                 vm, request, controlsVisible = !controlsHidden, landscape = landscape,
                 onToggleControls = { controlsHidden = !controlsHidden },
