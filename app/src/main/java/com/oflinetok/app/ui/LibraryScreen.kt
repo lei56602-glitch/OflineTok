@@ -1,6 +1,13 @@
 package com.oflinetok.app.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.provider.Settings
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -67,6 +74,10 @@ fun LibraryScreen(
     onOpenVault: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    var mediaManagement by remember{mutableStateOf(Build.VERSION.SDK_INT>=31&&MediaStore.canManageMedia(context))}
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME){
+        mediaManagement=Build.VERSION.SDK_INT>=31&&MediaStore.canManageMedia(context)
+    }
     var tapCount by remember { mutableIntStateOf(0) }
     var lastTap by remember { mutableStateOf(0L) }
     val uiPrefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
@@ -157,6 +168,23 @@ fun LibraryScreen(
                     uiPrefs.edit().putBoolean("hideScanCard", true).apply()
                 },
             )
+        }
+
+        if(Build.VERSION.SDK_INT>=31&&!mediaManagement){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=5.dp)
+                .background(MediaSurface,RoundedCornerShape(18.dp))
+                .clickable{
+                    val intent=Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA,Uri.parse("package:"+context.packageName))
+                    runCatching{context.startActivity(intent)}.onFailure{
+                        android.widget.Toast.makeText(context,"请在系统设置中开启媒体管理权限",android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }.padding(horizontal=14.dp,vertical=12.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("单次确认删除",color=Color.White,style=MaterialTheme.typography.titleSmall)
+                    Text("授权媒体管理后，系统允许时不再重复确认。",color=MediaMuted,style=MaterialTheme.typography.bodySmall)
+                }
+                Text("授权",color=MediaAccent,style=MaterialTheme.typography.labelLarge)
+            }
         }
 
         if (partialOnly) {

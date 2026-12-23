@@ -4,6 +4,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
@@ -68,7 +74,11 @@ private class VaultDataSource(private val store:VaultStore,private val key:ByteA
 }
 
 @Composable
-internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier=Modifier){
+internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier=Modifier,
+    controlsVisible:Boolean=true,onToggleControls:()->Unit={},onInteraction:()->Unit={},onHoldControls:(Boolean)->Unit={}){
+    val toggleChrome by rememberUpdatedState(onToggleControls)
+    val interaction by rememberUpdatedState(onInteraction)
+    val hold by rememberUpdatedState(onHoldControls)
     if(entry.photo){
         var bitmap by remember(entry.id){mutableStateOf<Bitmap?>(null)}
         var failed by remember(entry.id){mutableStateOf(false)}
@@ -85,7 +95,7 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
             }
             bitmap=decoded;failed=decoded==null
         }
-        Box(modifier,contentAlignment=Alignment.Center){
+        Box(modifier.pointerInput(entry.id){detectTapGestures(onTap={toggleChrome()})},contentAlignment=Alignment.Center){
             val image=bitmap
             if(image!=null)Image(image.asImageBitmap(),entry.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
             else if(failed)Text("图片无法读取") else CircularProgressIndicator()
@@ -93,7 +103,7 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
     }else{
         var compatibility by remember(entry.id){mutableStateOf(entry.name.substringAfterLast('.').lowercase() in COMPAT_FIRST)}
         if(compatibility){
-            VaultVlcPreview(store,key,entry,modifier)
+            VaultVlcPreview(store,key,entry,modifier,controlsVisible,onToggleControls,onInteraction,onHoldControls)
             return
         }
         val context=LocalContext.current
@@ -116,24 +126,28 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
         var duration by remember(entry.id){mutableLongStateOf(0L)}
         fun toggle(){paused=!paused;player.playWhenReady=!paused}
         LaunchedEffect(player){while(true){position=player.currentPosition.coerceAtLeast(0L);duration=player.duration.coerceAtLeast(0L);delay(250)}}
-        Column(modifier){
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=false;isClickable=false}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
-                Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onDoubleTap={toggle()})})
-                if(paused)IconButton(onClick={toggle()}){Icon(Icons.Filled.PlayArrow,"继续播放",modifier=Modifier.size(42.dp))}
-                if(failed)Button(onClick={compatibility=true}){Text("切换兼容解码")}
-            }
-            if(!failed)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                IconButton(onClick={toggle()}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"播放"else"暂停")}
-                MediaSeekControl(position,duration,{target->position=target;player.seekTo(target)},Modifier.weight(1f))
+        Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
+            AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=false;isClickable=false}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onTap={toggleChrome()},onDoubleTap={toggle();interaction()})})
+            if(paused&&controlsVisible)IconButton(onClick={toggle();interaction()}){Icon(Icons.Filled.PlayArrow,"继续播放",modifier=Modifier.size(42.dp),tint=Color.White)}
+            if(failed)Button(onClick={compatibility=true}){Text("切换兼容解码")}
+            AnimatedVisibility(controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
+                Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.8f)))).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                    IconButton(onClick={toggle();interaction()}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"播放"else"暂停",tint=Color.White)}
+                    MediaSeekControl(position,duration,{target->position=target;player.seekTo(target);interaction()},Modifier.weight(1f),onScrubbingChanged={hold(it)})
+                }
             }
         }
     }
 }
 
 @Composable
-private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier){
+private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier,
+    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit){
     val context=LocalContext.current
+    val toggleChrome by rememberUpdatedState(onToggleControls)
+    val interaction by rememberUpdatedState(onInteraction)
+    val hold by rememberUpdatedState(onHoldControls)
     val secret=remember(entry.id){key.copyOf()}
     val playback=remember(entry.id){
         runCatching{
@@ -154,14 +168,17 @@ private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modi
     LaunchedEffect(playback){
         while(playback!=null){position=playback.currentPosition;duration=playback.duration;delay(350)}
     }
-    Column(modifier){
-        Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-            if(playback!=null){VlcSurface(playback,Modifier.fillMaxSize());Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onDoubleTap={playing=!playing;playback.setPlaying(playing)})})}
-            if(failed)Text("此私密视频暂无法解码")
+    Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
+        if(playback!=null){
+            VlcSurface(playback,Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onTap={toggleChrome()},onDoubleTap={playing=!playing;playback.setPlaying(playing);interaction()})})
         }
-        if(playback!=null&&!failed){
-            MediaSeekControl(position,duration,{target->position=target;playback.seekTo(target)})
-            TextButton(onClick={playing=!playing;playback.setPlaying(playing)}){Text(if(playing)"暂停"else"播放")}
+        if(failed)Text("此私密视频暂无法解码")
+        if(playback!=null)AnimatedVisibility(controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
+            Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.8f)))).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick={playing=!playing;playback.setPlaying(playing);interaction()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,if(playing)"暂停"else"播放",tint=Color.White)}
+                MediaSeekControl(position,duration,{target->position=target;playback.seekTo(target);interaction()},Modifier.weight(1f),onScrubbingChanged={hold(it)})
+            }
         }
     }
 }

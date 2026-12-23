@@ -18,6 +18,8 @@
     <!-- Optional "All files access" (Android 11+): lets the storage scan find videos that apps
          such as WhatsApp or Telegram hide from the gallery. Asked for only from the Me screen. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Optional Android 12+ media-management approval requested explicitly from My page. -->
+    <uses-permission android:name="android.permission.MANAGE_MEDIA" />
 
     <!-- Used only for the optional update check on GitHub and downloading an update. -->
     <uses-permission android:name="android.permission.INTERNET" />

@@ -24,6 +24,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -130,6 +134,7 @@ private val VaultAccent=Color(0xFF65D8FF)
 private val VaultBg=Color(0xFF101216)
 private val VaultPanel=Color(0xFF20242A)
 private enum class VaultAction{Import,Move,Delete,Rename,Details}
+private enum class SecurityAction{ChangePassword,EnrollRecovery,ResetPassword}
 private fun readableSize(size:Long):String=when{
     size>=1024L*1024*1024->String.format(java.util.Locale.CHINA,"%.2f GB",size/1073741824.0)
     size>=1024L*1024->String.format(java.util.Locale.CHINA,"%.1f MB",size/1048576.0)
@@ -156,6 +161,13 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     var secret by remember{mutableStateOf<ByteArray?>(null)}
     var configured by remember{mutableStateOf(store.configured)}
     var biometricEnrolled by remember{mutableStateOf(biometric.enrolled)}
+    val securityPrefs=remember{context.getSharedPreferences("vault_security_preferences",Context.MODE_PRIVATE)}
+    var preferBiometric by remember{mutableStateOf(securityPrefs.getBoolean("biometricDefault",biometric.enrolled))}
+    var recoveryQuestions by remember{mutableStateOf(store.recoveryQuestions())}
+    var securityAction by remember{mutableStateOf<SecurityAction?>(null)}
+    fun chooseBiometric(value:Boolean){
+        preferBiometric=value;securityPrefs.edit().putBoolean("biometricDefault",value).apply()
+    }
     var bioSignal by remember{mutableStateOf<CancellationSignal?>(null)}
     var bioMaster by remember{mutableStateOf<ByteArray?>(null)}
     var password by remember{mutableStateOf("")}
@@ -176,6 +188,9 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     var initialHandled by remember{mutableStateOf(false)}
     var preview by remember{mutableStateOf<String?>(null)}
     var previewStart by remember{mutableStateOf<String?>(null)}
+    var previewChrome by remember{mutableStateOf(false)}
+    var previewHold by remember{mutableStateOf(false)}
+    var previewInteraction by remember{mutableIntStateOf(0)}
     var menu by remember{mutableStateOf(false)}
     var action by remember{mutableStateOf<VaultAction?>(null)}
     var actionEntries by remember{mutableStateOf<List<VaultEntry>>(emptyList())}
@@ -190,7 +205,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     fun lock(){
         bioSignal?.cancel();bioSignal=null;bioMaster?.fill(0);bioMaster=null
         secret?.fill(0);secret=null;password="";repeat="";cache.clear();listing=VaultListing(emptyList(),0)
-        preview=null;selected=null;importSelected=emptySet();sources=emptyList();close()
+        preview=null;selected=null;importSelected=emptySet();sources=emptyList();securityAction=null;close()
     }
     DisposableEffect(activity){
         val window=activity?.window
@@ -203,6 +218,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     fun back(){
         if(blocked)return
         when{
+            securityAction!=null->securityAction=null
             preview!=null->{preview=null;previewStart=null}
             importing->{importing=false;importSelected=emptySet()}
             selected!=null->selected=null
@@ -219,10 +235,32 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
             if(bioSignal===signal&&!signal.isCanceled){secret=value;configured=true}else value.fill(0)
         },onComplete={ok,info->
             master?.fill(0)
-            if(bioSignal===signal){bioSignal=null;bioMaster=null;biometricEnrolled=biometric.enrolled;if(!ok||enabling)message=info}
+            if(bioSignal===signal){
+                bioSignal=null;bioMaster=null;biometricEnrolled=biometric.enrolled
+                if(ok&&enabling)chooseBiometric(true)
+                if(!ok||enabling)message=info
+            }
         })
     }
+    LaunchedEffect(Unit){
+        if(configured&&preferBiometric&&biometricEnrolled&&biometric.available()){
+            delay(250);authenticate(false)
+        }
+    }
     val key=secret
+    LaunchedEffect(previewStart){previewChrome=false;previewHold=false}
+    LaunchedEffect(preview,previewChrome,previewHold,previewInteraction,menu,action){
+        if(preview!=null&&previewChrome&&!previewHold&&!menu&&action==null){delay(3500);previewChrome=false}
+    }
+    DisposableEffect(activity,preview!=null){
+        val controller=activity?.let{androidx.core.view.WindowCompat.getInsetsController(it.window,it.window.decorView)}
+        val viewing=preview!=null
+        if(viewing){
+            controller?.systemBarsBehavior=androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose{if(viewing)controller?.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())}
+    }
     LaunchedEffect(key,initial){
         if(key!=null&&initial!=null&&!initialHandled){initialHandled=true;photos=initial.mime.startsWith("image/");actionSources=listOf(initial);action=VaultAction.Import}
     }
@@ -316,7 +354,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
             if(which==VaultAction.Move)vm.load(forceScan=true)
         }
     }
-    Column(Modifier.fillMaxSize().background(VaultBg).statusBarsPadding().navigationBarsPadding()){
+    val header:@Composable ()->Unit={
         Row(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={back()},enabled=!blocked){Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回")}
             Column(Modifier.weight(1f)){
@@ -337,9 +375,14 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
                             DropdownMenuItem(text={Text("彻底删除",color=MaterialTheme.colorScheme.error)},onClick={startAction(VaultAction.Delete,picked)})
                         }else{
                             DropdownMenuItem(text={Text("多选")},onClick={menu=false;selected=emptySet()})
-                            if(biometric.available())DropdownMenuItem(text={Text(if(biometricEnrolled)"关闭生物识别"else"启用生物识别")},onClick={
+                            DropdownMenuItem(text={Text("修改密码")},onClick={menu=false;securityAction=SecurityAction.ChangePassword})
+                            DropdownMenuItem(text={Text(if(recoveryQuestions.size==3)"修改密保问题"else"设置密保问题")},onClick={menu=false;securityAction=SecurityAction.EnrollRecovery})
+                            if(biometricEnrolled||biometric.available())DropdownMenuItem(text={Text(if(biometricEnrolled)"关闭系统生物识别"else"启用系统生物识别（指纹／人脸）")},onClick={
                                 menu=false
-                                if(biometricEnrolled){biometric.disable();biometricEnrolled=false}else authenticate(true)
+                                if(biometricEnrolled){biometric.disable();biometricEnrolled=false;chooseBiometric(false)}else authenticate(true)
+                            })
+                            if(biometricEnrolled)DropdownMenuItem(text={Text(if(preferBiometric)"默认解锁：系统生物识别（点击换密码）"else"默认解锁：密码（点击换生物识别）")},onClick={
+                                menu=false;chooseBiometric(!preferBiometric)
                             })
                         }
                         DropdownMenuItem(text={Text("锁定")},onClick={menu=false;lock()})
@@ -347,26 +390,54 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
                 }
             }
         }
+    }
+    Column(Modifier.fillMaxSize().background(if(preview==null)VaultBg else Color.Black).statusBarsPadding().navigationBarsPadding()){
+        if(preview==null)header()
         if(key==null){
-            Column(Modifier.fillMaxWidth().weight(1f).padding(28.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+            Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center){
+            Column(Modifier.widthIn(max=460.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=28.dp,vertical=16.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
                 Box(Modifier.size(72.dp).background(VaultPanel,RoundedCornerShape(24.dp)),contentAlignment=Alignment.Center){Icon(Icons.Filled.Lock,null,tint=VaultAccent,modifier=Modifier.size(32.dp))}
                 Spacer(Modifier.height(20.dp));Text(if(configured)"验证身份"else"设置独立密码",style=MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(16.dp));PasswordField(password,{password=it},"密码",!blocked)
+                Spacer(Modifier.height(16.dp))
+                if(configured&&preferBiometric&&biometricEnrolled&&biometric.available()){
+                    Button(enabled=!blocked&&bioSignal==null,onClick={authenticate(false)},modifier=Modifier.fillMaxWidth()){
+                        Icon(Icons.Filled.LockOpen,null);Spacer(Modifier.width(8.dp));Text("系统生物识别解锁")
+                    }
+                    Spacer(Modifier.height(12.dp))
+                }
+                PasswordField(password,{password=it},"密码",!blocked&&bioSignal==null)
                 if(!configured){Spacer(Modifier.height(8.dp));PasswordField(repeat,{repeat=it},"再次输入密码",!blocked)}
                 if(!configured&&repeat.isNotEmpty()&&password!=repeat)Text("两次密码不一致",color=MaterialTheme.colorScheme.error)
                 Text("至少6个字符。请妥善记住密码。",style=MaterialTheme.typography.bodySmall,color=Color(0xFFB0B6BD),modifier=Modifier.padding(vertical=12.dp))
-                Button(enabled=!blocked&&password.length>=6&&(configured||password==repeat),modifier=Modifier.fillMaxWidth(),onClick={
+                Button(enabled=!blocked&&bioSignal==null&&password.length>=6&&(configured||password==repeat),modifier=Modifier.fillMaxWidth(),onClick={
                     busy=true;val chars=password.toCharArray();password="";repeat=""
                     scope.launch{
                         val result=withContext(Dispatchers.IO){try{runCatching{if(configured)store.unlock(chars)else store.create(chars)}}finally{chars.fill('\u0000')}}
-                        if(result.isSuccess){secret=result.getOrThrow();configured=true}else{delay(1000);message="密码错误或私密空间无法读取"}
+                        if(result.isSuccess){
+                            val first=!configured;secret=result.getOrThrow();configured=true
+                            if(first)securityAction=SecurityAction.EnrollRecovery
+                        }else{delay(1000);message="密码错误或私密空间无法读取"}
                         busy=false
                     }
                 }){Text(if(busy)"处理中…"else if(configured)"解锁"else"创建")}
-                if(configured&&biometricEnrolled&&biometric.available())TextButton(enabled=!blocked&&bioSignal==null,onClick={authenticate(false)}){Text("指纹／生物识别解锁")}
+                if(configured&&!preferBiometric&&biometricEnrolled&&biometric.available())TextButton(enabled=!blocked&&bioSignal==null,onClick={authenticate(false)}){Text("系统生物识别（指纹／人脸）")}
+                if(configured)TextButton(enabled=!blocked&&bioSignal==null,onClick={
+                    if(recoveryQuestions.size==3)securityAction=SecurityAction.ResetPassword
+                    else message="尚未预先设置密保，无法在保留加密文件的前提下重置密码。若已开启生物识别，可尝试系统验证。"
+                }){Text("忘记密码？")}
+            }
             }
         }else if(preview!=null&&shown.isNotEmpty()){
-            VaultPager(shown,previewStart?:preview!!,store,key,cache,onPage={preview=it.id},modifier=Modifier.weight(1f).fillMaxWidth())
+            Box(Modifier.weight(1f).fillMaxWidth()){
+                VaultPager(shown,previewStart?:preview!!,store,key,cache,onPage={preview=it.id},modifier=Modifier.fillMaxSize(),
+                    controlsVisible=previewChrome,onToggleControls={previewChrome=!previewChrome;previewInteraction++},
+                    onInteraction={previewInteraction++},onHoldControls={previewHold=it;previewInteraction++})
+                AnimatedVisibility(previewChrome,modifier=Modifier.align(Alignment.TopCenter),enter=fadeIn(),exit=fadeOut()){
+                    Box(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha=.75f),Color.Transparent)))){
+                        header()
+                    }
+                }
+            }
         }else{
             Row(Modifier.fillMaxWidth().padding(8.dp).background(VaultPanel,RoundedCornerShape(18.dp)).padding(4.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
                 listOf(true,false).forEach{photo->
@@ -413,6 +484,35 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
             }
         }
     }
+    securityAction?.let{which->
+        VaultSecurityDialog(which,recoveryQuestions,blocked,onDismiss={if(!blocked)securityAction=null},onSubmit={old,next,questions,answers->
+            val master=if(which==SecurityAction.ResetPassword)null else secret?.copyOf()
+            if (!blocked&&(which==SecurityAction.ResetPassword||master!=null)){
+                busy=true;progress="正在验证并保存安全设置"
+                val oldChars=old.toCharArray();val nextChars=next.toCharArray()
+                scope.launch{
+                    try{
+                        val result=withContext(Dispatchers.IO){
+                            try{runCatching{when(which){
+                                SecurityAction.ChangePassword->store.changePassword(requireNotNull(master),oldChars,nextChars)
+                                SecurityAction.EnrollRecovery->store.setRecovery(requireNotNull(master),oldChars,questions,answers)
+                                SecurityAction.ResetPassword->store.resetPassword(answers,nextChars)
+                            }}}
+                            finally{master?.fill(0);oldChars.fill('\u0000');nextChars.fill('\u0000')}
+                        }
+                        if(result.isSuccess){
+                            recoveryQuestions=store.recoveryQuestions()
+                            securityAction=null;password="";repeat=""
+                            message=if(which==SecurityAction.EnrollRecovery)"密保设置成功，请牢记三道回答。"else"新密码已设置，原加密文件保持不变。"
+                        }else{
+                            delay(1000)
+                            message=if(which==SecurityAction.ResetPassword)"密保回答不正确、重试间隔未到或本机密保不可用，请稍后重试。"else"原密码错误或安全设置无法保存，请重试。"
+                        }
+                    }finally{busy=false}
+                }
+            }else master?.fill(0)
+        })
+    }
     if(accessSheet)MediaAccessSheet(photo=true,onDismiss={accessSheet=false},onRequest={accessSheet=false;permission.launch(photoPermissions)})
     action?.let{which->
         when(which){
@@ -431,4 +531,52 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
     }
     if(busy&&key!=null)AlertDialog(onDismissRequest={},title={Text("正在处理")},text={Column{LinearProgressIndicator(Modifier.fillMaxWidth());Spacer(Modifier.height(12.dp));Text(progress)}},confirmButton={})
     message?.let{AlertDialog(onDismissRequest={message=null},title={Text("提示")},text={Text(it)},confirmButton={TextButton(onClick={message=null}){Text("确定")}})}
+}
+
+// Security settings are scrollable in landscape and with the keyboard open.
+@Composable
+private fun VaultSecurityDialog(action:SecurityAction,saved:List<String>,busy:Boolean,
+    onDismiss:()->Unit,onSubmit:(String,String,List<String>,List<String>)->Unit){
+    val defaults=listOf("只有你知道的一段童年回忆？","只有你知道的一个私人约定？","只有你知道的一句纪念短语？")
+    var questions by remember(action){mutableStateOf(if(saved.size==3)saved else defaults)}
+    var answers by remember(action){mutableStateOf(List(3){""})}
+    var old by remember(action){mutableStateOf("")}
+    var next by remember(action){mutableStateOf("")}
+    var repeat by remember(action){mutableStateOf("")}
+    val settingRecovery=action==SecurityAction.EnrollRecovery
+    val resetting=action==SecurityAction.ResetPassword
+    val useQuestions=settingRecovery||resetting
+    val validQuestions=questions.size==3&&questions.map{it.trim()}.distinct().size==3&&questions.all{it.isNotBlank()&&it.length<=120}
+    val validAnswers=answers.map{it.trim()}.distinct().size==3&&answers.all{it.trim().length in 8..200}
+    val valid=(resetting||old.length>=6)&&(!useQuestions||(validQuestions&&validAnswers))&&
+        (settingRecovery||(next.length in 6..128&&next==repeat))
+    Dialog(onDismissRequest={if(!busy)onDismiss()},properties=DialogProperties(dismissOnBackPress=!busy,dismissOnClickOutside=!busy,usePlatformDefaultWidth=false)){
+        Surface(modifier=Modifier.padding(20.dp).widthIn(max=480.dp).fillMaxWidth(),shape=RoundedCornerShape(28.dp),color=VaultPanel){
+            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Text(when(action){SecurityAction.ChangePassword->"修改私密密码";SecurityAction.EnrollRecovery->"设置密保";SecurityAction.ResetPassword->"找回密码"},style=MaterialTheme.typography.headlineSmall)
+                Text(when(action){
+                    SecurityAction.ChangePassword->"验证原密码后设置新密码，文件无需重新加密。"
+                    SecurityAction.EnrollRecovery->"选择保留下面的问题或自行修改。回答使用三个不同的私人短语（每个至少8字符），不要使用公开信息。密保仅在本机有效。"
+                    SecurityAction.ResetPassword->"回答预设的三个问题后设置新密码。回答区分大小写。"
+                },style=MaterialTheme.typography.bodySmall,color=Color(0xFFB0B6BD))
+                if(!resetting)PasswordField(old,{old=it},"当前密码",!busy)
+                if(useQuestions)questions.forEachIndexed{i,q->
+                    if(settingRecovery)OutlinedTextField(q,{value->questions=questions.toMutableList().also{it[i]=value.take(120)}},modifier=Modifier.fillMaxWidth(),label={Text("问题 ${i+1}（可自定义）")},enabled=!busy)
+                    else Text("问题 ${i+1}：$q",color=Color.White,style=MaterialTheme.typography.bodyMedium)
+                    PasswordField(answers[i],{value->answers=answers.toMutableList().also{it[i]=value.take(200)}},"回答 ${i+1}",!busy)
+                }
+                if(!settingRecovery){
+                    PasswordField(next,{next=it.take(128)},"新密码（至少6字符）",!busy)
+                    PasswordField(repeat,{repeat=it.take(128)},"确认新密码",!busy)
+                    if(repeat.isNotEmpty()&&next!=repeat)Text("两次密码不一致",color=MaterialTheme.colorScheme.error)
+                }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
+                    TextButton(onClick=onDismiss,enabled=!busy){Text(if(settingRecovery)"暂不设置"else"取消")}
+                    Button(onClick={onSubmit(old,next,questions,answers)},enabled=valid&&!busy){
+                        Text(if(busy)"验证中…"else if(settingRecovery)"保存密保"else"设置新密码")
+                    }
+                }
+            }
+        }
+    }
 }

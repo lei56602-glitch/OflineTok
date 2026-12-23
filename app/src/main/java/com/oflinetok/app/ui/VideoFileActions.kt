@@ -119,7 +119,7 @@ internal fun VideoFileActions(vm: AppViewModel, content: @Composable () -> Unit)
         when (outcome) {
             is FileOutcome.Done -> {
                 vm.onVideoFileChanged(op.video, outcome.name)
-                message = if (outcome.name == null) "原视频已永久删除" else "原视频已重命名"
+                android.widget.Toast.makeText(context,if(outcome.name==null)"原视频已永久删除"else"原视频已重命名",android.widget.Toast.LENGTH_SHORT).show()
             }
             is FileOutcome.Failed -> message = outcome.message
             is FileOutcome.Consent -> message = "系统未完成授权，请重试"

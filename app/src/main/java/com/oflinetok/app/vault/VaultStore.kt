@@ -7,6 +7,15 @@ import android.os.Build
 import android.provider.MediaStore
 import android.os.Environment
 import android.media.MediaScannerConnection
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.Base64
+import org.json.JSONArray
+import java.security.KeyStore
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
 import org.json.JSONObject
 import java.io.*
 import java.security.MessageDigest
@@ -26,8 +35,12 @@ internal class VaultStore(context:Context) {
     private val app=context.applicationContext
     private val dir=File(app.noBackupFilesDir,"private_media_v1").apply{mkdirs()}
     private val config=File(dir,"key.v1")
+    private val keyFile=AtomicFile(config)
+    private val recoveryFile=AtomicFile(File(dir,"recovery.v1"))
+    private val recoveryPrefs=app.getSharedPreferences("vault_recovery_limits",Context.MODE_PRIVATE)
+    private val recoveryAlias="xiaoli_vault_recovery_v1"
     private val random=SecureRandom()
-    val configured get()=config.isFile
+    val configured get()=config.isFile||File(dir,"key.v1.bak").isFile
     private fun bytes(n:Int)=ByteArray(n).also(random::nextBytes)
     private fun derive(password:CharArray,salt:ByteArray):ByteArray {
         val spec=PBEKeySpec(password,salt,310000,256)
@@ -48,20 +61,98 @@ internal class VaultStore(context:Context) {
         cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         return cipher.doFinal(data,12,data.size-12)
     }
+    private fun atomicWrite(target:AtomicFile,data:ByteArray){
+        val out=target.startWrite()
+        try{out.write(data);target.finishWrite(out)}
+        catch(t:Throwable){target.failWrite(out);throw t}
+    }
+    private fun writePassword(password:CharArray,master:ByteArray){
+        require(password.size>=6&&master.size==32)
+        val salt=bytes(16);val derived=derive(password,salt)
+        try{atomicWrite(keyFile,salt+seal(derived,master,"vault-master-v1"))}
+        finally{derived.fill(0)}
+    }
     @Synchronized fun create(password:CharArray):ByteArray {
         require(!configured && password.size>=6)
-        val salt=bytes(16);val key=bytes(32);val derived=derive(password,salt)
-        try {
-            val temp=File(dir,"key.tmp")
-            FileOutputStream(temp).use{it.write(salt+seal(derived,key,"vault-master-v1"));it.fd.sync()}
-            check(temp.renameTo(config))
-            return key
-        } catch(e:Throwable){key.fill(0);throw e} finally{derived.fill(0)}
+        val key=bytes(32)
+        try{writePassword(password,key);return key}
+        catch(t:Throwable){key.fill(0);throw t}
     }
-    fun unlock(password:CharArray):ByteArray {
-        val raw=config.readBytes();require(raw.size==76)
+    @Synchronized fun unlock(password:CharArray):ByteArray {
+        val raw=keyFile.readFully();require(raw.size==76)
         val derived=derive(password,raw.copyOfRange(0,16))
         return try{unseal(derived,raw.copyOfRange(16,raw.size),"vault-master-v1").also{require(it.size==32)}}finally{derived.fill(0)}
+    }
+    private fun verifyPassword(master:ByteArray,password:CharArray){
+        val verified=unlock(password)
+        try{require(MessageDigest.isEqual(verified,master)){"密码错误"}}
+        finally{verified.fill(0)}
+    }
+    @Synchronized fun changePassword(master:ByteArray,old:CharArray,next:CharArray){
+        verifyPassword(master,old)
+        writePassword(next,master)
+    }
+
+    private fun recoveryQuestions(record:JSONObject):List<String>{
+        val a=record.getJSONArray("questions")
+        require(a.length()==3)
+        return List(3){a.getString(it)}.also{require(it.all{q->q.isNotBlank()&&q.length<=120})}
+    }
+    private fun readRecovery():JSONObject{
+        val raw=recoveryFile.readFully()
+        require(raw.size in 1..16384)
+        return JSONObject(raw.toString(Charsets.UTF_8))
+    }
+    @Synchronized fun recoveryQuestions():List<String> = runCatching{recoveryQuestions(readRecovery())}.getOrDefault(emptyList())
+    private fun recoveryDeviceKey(create:Boolean):SecretKey{
+        val keys=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
+        (keys.getKey(recoveryAlias,null) as? SecretKey)?.let{return it}
+        require(create){"本机密保密钥不可用"}
+        val spec=KeyGenParameterSpec.Builder(recoveryAlias,KeyProperties.PURPOSE_SIGN)
+            .setKeySize(256).setDigests(KeyProperties.DIGEST_SHA256).build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec)}.generateKey()
+    }
+    private fun recoveryDerived(answers:List<String>,salt:ByteArray,create:Boolean):ByteArray{
+        require(answers.size==3&&salt.size==16)
+        val clean=answers.map{it.trim()}
+        require(clean.all{it.length in 8..200}&&clean.distinct().size==3)
+        val input=clean.joinToString(""){it.length.toString()+":"+it}.toCharArray()
+        val derived=try{derive(input,salt)}finally{input.fill('\u0000')}
+        return try{Mac.getInstance("HmacSHA256").run{init(recoveryDeviceKey(create));doFinal(derived)}}
+        finally{derived.fill(0)}
+    }
+    @Synchronized fun setRecovery(master:ByteArray,password:CharArray,questions:List<String>,answers:List<String>){
+        verifyPassword(master,password)
+        val q=questions.map{it.trim()}
+        require(q.size==3&&q.distinct().size==3&&q.all{it.isNotBlank()&&it.length<=120})
+        val qs=JSONArray(q)
+        val salt=bytes(16);val derived=recoveryDerived(answers,salt,true)
+        try{
+            val wrapped=seal(derived,master,"vault-recovery-v1:"+qs.toString())
+            val record=JSONObject().put("questions",qs)
+                .put("salt",Base64.encodeToString(salt,Base64.NO_WRAP))
+                .put("wrapped",Base64.encodeToString(wrapped,Base64.NO_WRAP))
+            atomicWrite(recoveryFile,record.toString().toByteArray(Charsets.UTF_8))
+            recoveryPrefs.edit().clear().commit()
+        }finally{derived.fill(0)}
+    }
+    @Synchronized fun resetPassword(answers:List<String>,next:CharArray){
+        require(configured&&next.size>=6)
+        val now=System.currentTimeMillis()
+        require(now>=recoveryPrefs.getLong("retryAfter",0L)){"请稍后重试"}
+        val record=readRecovery()
+        val count=(recoveryPrefs.getInt("failures",0)+1).coerceAtMost(10)
+        val delayMs=(1000L shl count).coerceAtMost(300000L)
+        check(recoveryPrefs.edit().putInt("failures",count).putLong("retryAfter",now+delayMs).commit())
+        val qs=JSONArray(recoveryQuestions(record))
+        val salt=Base64.decode(record.getString("salt"),Base64.NO_WRAP)
+        val wrapped=Base64.decode(record.getString("wrapped"),Base64.NO_WRAP)
+        val derived=recoveryDerived(answers,salt,false)
+        val master=try{unseal(derived,wrapped,"vault-recovery-v1:"+qs.toString())}finally{derived.fill(0)}
+        try{
+            writePassword(next,master)
+            recoveryPrefs.edit().clear().commit()
+        }finally{master.fill(0)}
     }
     private fun data(id:String)=File(dir,"$id.data")
     private fun meta(id:String)=File(dir,"$id.meta")

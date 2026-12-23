@@ -270,6 +270,8 @@ fun OpenedFeed(
     vm: AppViewModel, request: FeedRequest, controlsVisible: Boolean, landscape: Boolean,
     onToggleControls: () -> Unit, onToggleLandscape: () -> Unit,
     onBack: () -> Unit = vm::closeFeed,
+    onInteraction: () -> Unit = {},
+    onHoldControls: (Boolean) -> Unit = {},
 ) {
     Box(
         Modifier
@@ -285,7 +287,8 @@ fun OpenedFeed(
                 controlsVisible = controlsVisible, landscape = landscape,
                 onToggleControls = onToggleControls, onToggleLandscape = onToggleLandscape,
                 showHidden = request.showHidden,
-                onPageSettled = { _, _ -> },
+                onPageSettled = { _, _ -> onInteraction() },
+                onInteraction=onInteraction,onHoldControls=onHoldControls,
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.align(Alignment.CenterStart)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
@@ -316,6 +319,8 @@ private fun VideoFeed(
     landscape: Boolean,
     onToggleControls: () -> Unit,
     onToggleLandscape: () -> Unit,
+    onInteraction: () -> Unit = {},
+    onHoldControls: (Boolean) -> Unit = {},
     topBar: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
@@ -486,7 +491,9 @@ private fun VideoFeed(
                 videoAspect = if (isCurrent) videoAspect else 0f,
                 onToggleControls = onToggleControls,
                 onToggleLandscape = onToggleLandscape,
-                onFavorite = { vm.toggleFavorite(item.id) },
+                onInteraction = { if(isCurrent)onInteraction() },
+                onHoldControls = { if(isCurrent)onHoldControls(it) },
+                onFavorite = { vm.toggleFavorite(item.id);if(isCurrent)onInteraction() },
                 onEditTags = { tagEditorFor = item },
                 aiTags = aiTags[item.id].orEmpty(),
                 onAiTagClick = { tag -> aiTagMenu = item to tag },
@@ -579,6 +586,8 @@ private fun VideoPage(
     videoAspect: Float,
     onToggleControls: () -> Unit,
     onToggleLandscape: () -> Unit,
+    onInteraction: () -> Unit,
+    onHoldControls: (Boolean) -> Unit,
     onFavorite: () -> Unit,
     onEditTags: () -> Unit,
     aiTags: List<String>,
@@ -590,6 +599,8 @@ private fun VideoPage(
 ) {
     val toggleControls by rememberUpdatedState(onToggleControls)
     val togglePause by rememberUpdatedState(onTogglePause)
+    val interactionCallback by rememberUpdatedState(onInteraction)
+    val holdCallback by rememberUpdatedState(onHoldControls)
     var scrubPosition by remember(item.id) { mutableStateOf<Long?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -598,6 +609,8 @@ private fun VideoPage(
     var adjustmentTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(adjustmentTick) { if (adjustment != null) { delay(1000); adjustment = null } }
     var playbackMenu by remember { mutableStateOf(false) }
+    LaunchedEffect(playbackMenu){if(timeline!=null)holdCallback(playbackMenu)}
+    DisposableEffect(timeline){onDispose{if(timeline!=null)holdCallback(false)}}
     var surfaceRoot by remember(item.id) { mutableStateOf<View?>(null) }
     var capturing by remember { mutableStateOf(false) }
 
@@ -645,7 +658,7 @@ private fun VideoPage(
                 .pointerInput(item.id, timeline) {
                     detectTapGestures(
                         onTap = { toggleControls() },
-                        onDoubleTap = { togglePause() },
+                        onDoubleTap = { togglePause();interactionCallback() },
                     )
                 }
                 .pointerInput(item.id, timeline) {
@@ -683,7 +696,7 @@ private fun VideoPage(
                 style = overlayText,
                 modifier = Modifier.align(Alignment.Center),
             )
-        } else if (paused) {
+        } else if (paused && controlsVisible) {
             Icon(
                 Icons.Filled.PlayArrow,
                 contentDescription = "已暂停",
@@ -777,7 +790,7 @@ private fun VideoPage(
 
         }
         if (controlsVisible && timeline != null) {
-            SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter))
+            SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter),onInteraction=onInteraction,onHoldControls=onHoldControls)
             Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 56.dp, end = 8.dp)) {
                 IconButton(onClick = { playbackMenu = true }) {
                     Icon(Icons.Filled.Settings, "播放设置", tint = Color.White)
@@ -938,13 +951,13 @@ private fun BurstHeart(at: Offset) {
 
 /** Thin progress bar at the bottom; drag or tap on it to seek. */
 @Composable
-private fun SeekBar(player: PlaybackTimeline, modifier: Modifier = Modifier) {
+private fun SeekBar(player: PlaybackTimeline, modifier: Modifier = Modifier,onInteraction:()->Unit={},onHoldControls:(Boolean)->Unit={}) {
     var position by remember(player){mutableLongStateOf(0L)}
     var duration by remember(player){mutableLongStateOf(0L)}
     LaunchedEffect(player){
         while(true){position=player.currentPosition;duration=player.duration.coerceAtLeast(0L);delay(120)}
     }
-    MediaSeekControl(position,duration,{target->player.seekTo(target);position=target},modifier,overlay=true)
+    MediaSeekControl(position,duration,{target->player.seekTo(target);position=target;onInteraction()},modifier,overlay=true,onScrubbingChanged=onHoldControls)
 }
 
 @Composable

@@ -227,11 +227,12 @@ internal fun PhotoViewer(
 ) {
     val context = LocalContext.current
     val state = rememberPagerState(initialPage = photos.indexOfFirst { it.uri == opened }.coerceAtLeast(0)) { photos.size }
-    var chrome by remember { mutableStateOf(true) }
+    var chrome by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var details by remember { mutableStateOf(false) }
     val current = photos.getOrNull(state.settledPage) ?: photos.firstOrNull() ?: return
+    LaunchedEffect(chrome,details,current.uri){if(chrome&&!details){kotlinx.coroutines.delay(3500);chrome=false}}
     val pageCallback by rememberUpdatedState(onPage)
     val backCallback by rememberUpdatedState(onBack)
     val transform = rememberTransformableState { zoom, pan, _ ->
@@ -275,9 +276,10 @@ internal fun PhotoViewer(
                     })
             }
         }
-        if (chrome) {
-            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().statusBarsPadding()
-                .background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 4.dp),
+        androidx.compose.animation.AnimatedVisibility(visible=chrome,modifier=Modifier.align(Alignment.TopCenter),
+            enter=androidx.compose.animation.fadeIn(),exit=androidx.compose.animation.fadeOut()){
+            Row(Modifier.fillMaxWidth().statusBarsPadding()
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha=.7f),Color.Transparent))).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White) }
                 Column(Modifier.weight(1f)) {

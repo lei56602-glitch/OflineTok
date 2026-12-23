@@ -191,6 +191,8 @@ fun OflineTokRoot(
     var photoViewerOpen by remember { mutableStateOf(false) }
     var sourceViewerOpen by remember { mutableStateOf(false) }
     var controlsHidden by remember { mutableStateOf(false) }
+    var playbackHold by remember { mutableStateOf(false) }
+    var playbackInteraction by remember { mutableIntStateOf(0) }
     val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     var forcedLandscape by remember { mutableStateOf(false) }
     val activity = remember(context) {
@@ -211,10 +213,14 @@ fun OflineTokRoot(
     LaunchedEffect(tab, openedFeed) {
         if (forcedLandscape) setLandscapeMode(false)
         controlsHidden = openedFeed != null
+        playbackHold=false
         if (tab != Tab.Photos) photoViewerOpen = false
         if (tab != Tab.Search) sourceViewerOpen = false
     }
-    val immersive = controlsHidden || forcedLandscape || (tab == Tab.Photos && photoViewerOpen) || (tab == Tab.Search && sourceViewerOpen)
+    LaunchedEffect(openedFeed,controlsHidden,playbackHold,playbackInteraction){
+        if(openedFeed!=null&&!controlsHidden&&!playbackHold){delay(3500);controlsHidden=true}
+    }
+    val immersive = openedFeed != null || controlsHidden || forcedLandscape || (tab == Tab.Photos && photoViewerOpen) || (tab == Tab.Search && sourceViewerOpen)
     DisposableEffect(activity, immersive) {
         val controller = activity?.let { WindowCompat.getInsetsController(it.window, it.window.decorView) }
         if (immersive) {
@@ -306,9 +312,11 @@ fun OflineTokRoot(
         if (!vaultOpen && ((tab != Tab.Photos && permitted) || externalRequest != null)) openedFeed?.let { request ->
             OpenedFeed(
                 vm, request, controlsVisible = !controlsHidden, landscape = landscape,
-                onToggleControls = { controlsHidden = !controlsHidden },
+                onToggleControls = { controlsHidden = !controlsHidden;playbackInteraction++ },
                 onToggleLandscape = toggleLandscape,
                 onBack = closePlayback,
+                onInteraction={playbackInteraction++},
+                onHoldControls={playbackHold=it;playbackInteraction++},
             )
         }
         VaultHost(vm,vaultOpen,onClose={vaultOpen=false;vaultSource=null},initial=vaultSource)

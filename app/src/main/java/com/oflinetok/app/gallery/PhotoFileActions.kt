@@ -47,7 +47,7 @@ internal fun PhotoFileActions(
         when (result) {
             is FileOutcome.Done -> {
                 changed(op.photo, result.name)
-                message = if (result.name == null) "原图片已永久删除" else "原图片已重命名"
+                android.widget.Toast.makeText(context,if(result.name==null)"原图片已永久删除"else"原图片已重命名",android.widget.Toast.LENGTH_SHORT).show()
             }
             is FileOutcome.Failed -> message = result.message
             is FileOutcome.Consent -> message = "系统未完成授权，请重试"
