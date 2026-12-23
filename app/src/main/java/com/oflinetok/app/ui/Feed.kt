@@ -649,29 +649,6 @@ private fun VideoPage(
                     )
                 }
                 .pointerInput(item.id, timeline) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        // Right-edge vertical drags belong to the video pager, not volume.
-                        if (down.position.x >= size.width * .16f) return@awaitEachGesture
-                        var claimed = false
-                        val initial = controls.brightness()
-                        while (true) {
-                            val change = awaitPointerEvent(PointerEventPass.Main).changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed || (change.isConsumed && !claimed)) break
-                            val delta = change.position - down.position
-                            if (!claimed && abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) > abs(delta.y)) break
-                            if (!claimed && abs(delta.y) > viewConfiguration.touchSlop && abs(delta.y) > abs(delta.x)) claimed = true
-                            if (claimed) {
-                                change.consume()
-                                val value = (initial - delta.y / size.height * 1.6f).coerceIn(0f, 1f)
-                                controls.setBrightness(value)
-                                adjustment = "亮度 " + (value * 100).roundToInt() + "%"
-                                adjustmentTick++
-                            }
-                        }
-                    }
-                }
-                .pointerInput(item.id, timeline) {
                     var startPosition = 0L
                     var accumulated = 0f
                     var length = 0L

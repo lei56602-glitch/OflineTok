@@ -40,6 +40,16 @@ internal class VideoThumbnails private constructor(context: Context) {
     fun key(video: VideoItem): String =
         "${video.uri}|${video.size}|${video.dateModified}|${video.fileName}"
     fun peek(key: String): Bitmap? = memory.get(key)
+    suspend fun evict(video:VideoItem) {
+        val cacheKey=key(video)
+        withContext(Dispatchers.IO){
+            locks[(cacheKey.hashCode() and Int.MAX_VALUE)%locks.size].withLock{
+                memory.remove(cacheKey);failed.remove(cacheKey)
+                File(directory,digest(cacheKey)+".jpg").delete()
+                File(directory,digest(cacheKey)+".jpg.tmp").delete()
+            }
+        }
+    }
 
     suspend fun load(video: VideoItem, prefetch: Boolean = false): Bitmap? {
         val key = key(video)

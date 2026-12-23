@@ -84,7 +84,7 @@ internal fun PhotoFileActions(
         when (mode) {
             "menu" -> AlertDialog(
                 onDismissRequest = dismiss,
-                title = { Text("管理图片") }, text = { Column { Text(photo.name,modifier=Modifier.pointerInput(photo.uri){detectTapGestures(onLongPress={dismiss();shortcut(ImportSource(photo.uri,photo.name,photo.mimeType))})});TextButton(onClick={mode="path"}){Text("查看详细路径")} } },
+                title = { Text("管理图片") }, text = { Column { Text(photo.name,modifier=Modifier.pointerInput(photo.uri){detectTapGestures(onLongPress={dismiss();shortcut(ImportSource(photo.uri,photo.name,photo.mimeType,size=photo.size,photoCacheKey="gallery-photo-thumb|${photo.uri}|${photo.dateModified}|${photo.size}"))})});TextButton(onClick={mode="path"}){Text("查看详细路径")} } },
                 confirmButton = { TextButton(onClick = { mode = "rename" }) { Text("重命名") } },
                 dismissButton = {
                     TextButton(onClick = { mode = "delete" }) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }

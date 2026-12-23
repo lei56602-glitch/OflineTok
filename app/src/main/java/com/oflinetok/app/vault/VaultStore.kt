@@ -65,6 +65,7 @@ internal class VaultStore(context:Context) {
     }
     private fun data(id:String)=File(dir,"$id.data")
     private fun meta(id:String)=File(dir,"$id.meta")
+    private fun thumb(id:String)=File(dir,"$id.thumb")
     private fun shaHex(b:ByteArray)=b.joinToString(""){"%02x".format(it.toInt() and 255)}
     fun list(key:ByteArray):VaultListing {
         var damaged=0
@@ -81,7 +82,7 @@ internal class VaultStore(context:Context) {
     private fun cipherLength(size:Long)=size+((size+CHUNK-1)/CHUNK)*28
     private fun input(uri:Uri):InputStream=if(uri.scheme=="file") FileInputStream(requireNotNull(uri.path))
         else requireNotNull(app.contentResolver.openInputStream(uri))
-    fun importMedia(key:ByteArray,uri:Uri,name:String,mime:String):VaultEntry {
+    fun importMedia(key:ByteArray,uri:Uri,name:String,mime:String,onProgress:(Long)->Unit = {}):VaultEntry {
         require(mime.startsWith("image/")||mime.startsWith("video/"))
         val id=UUID.randomUUID().toString()
         val temp=File(dir,"$id.tmp");val mt=File(dir,"$id.meta.tmp")
@@ -89,7 +90,7 @@ internal class VaultStore(context:Context) {
         val buffer=ByteArray(CHUNK)
         var total=0L;var index=0L
         try{
-            input(uri).use{source->
+            input(uri).buffered(1024*1024).use{source->
                 FileOutputStream(temp).use{out->
                     while(true){
                         var n=0
@@ -102,7 +103,7 @@ internal class VaultStore(context:Context) {
                         digest.update(buffer,0,n)
                         val plain=buffer.copyOf(n)
                         try{out.write(seal(key,plain,"data:$id:$index"))}finally{plain.fill(0)}
-                        index++;total+=n
+                        index++;total+=n;onProgress(total)
                     }
                     out.fd.sync()
                 }
@@ -141,6 +142,14 @@ internal class VaultStore(context:Context) {
             val b=ByteArray(CHUNK)
             try{stream(key,e).use{src->while(true){val n=src.read(b);if(n<0)break;digest.update(b,0,n);out.write(b,0,n)}};check(shaHex(digest.digest())==e.sha)}finally{b.fill(0)}
         }
+        fun verify(open:()->InputStream){
+            val digest=MessageDigest.getInstance("SHA-256")
+            val buffer=ByteArray(1024*1024)
+            var total=0L
+            try{open().use{src->while(true){val n=src.read(buffer);if(n<0)break;digest.update(buffer,0,n);total+=n}}
+                check(total==e.size&&shaHex(digest.digest())==e.sha){"恢复文件校验失败"}
+            }finally{buffer.fill(0)}
+        }
         val name=e.name.substringAfterLast('/').substringAfterLast('\\').ifBlank{"恢复文件"}
         if(Build.VERSION.SDK_INT>=29){
             val collection=if(e.photo)MediaStore.Images.Media.EXTERNAL_CONTENT_URI else MediaStore.Video.Media.EXTERNAL_CONTENT_URI
@@ -151,17 +160,33 @@ internal class VaultStore(context:Context) {
                 put(MediaStore.MediaColumns.IS_PENDING,1)
             }))
             try{
-                checkNotNull(resolver.openOutputStream(uri)).use(::copyTo)
+                checkNotNull(resolver.openFileDescriptor(uri,"w")).use{fd->
+                    val out=FileOutputStream(fd.fileDescriptor)
+                    copyTo(out);out.flush();fd.fileDescriptor.sync()
+                }
+                verify{checkNotNull(resolver.openInputStream(uri))}
                 check(resolver.update(uri,ContentValues().apply{put(MediaStore.MediaColumns.IS_PENDING,0)},null,null)>0)
             }catch(t:Throwable){resolver.delete(uri,null,null);throw t}
         }else{
             val folder=File(Environment.getExternalStoragePublicDirectory(if(e.photo)Environment.DIRECTORY_PICTURES else Environment.DIRECTORY_MOVIES),"小李视频恢复")
             folder.mkdirs();val f=File(folder,UUID.randomUUID().toString().take(8)+"_"+name)
-            try{FileOutputStream(f).use(::copyTo);MediaScannerConnection.scanFile(app,arrayOf(f.path),arrayOf(e.mime),null)}
+            try{FileOutputStream(f).use{out->copyTo(out);out.fd.sync()};verify{FileInputStream(f)};MediaScannerConnection.scanFile(app,arrayOf(f.path),arrayOf(e.mime),null)}
             catch(t:Throwable){f.delete();throw t}
         }
     }
-    fun delete(e:VaultEntry){check(data(e.id).delete());check(meta(e.id).delete())}
+    fun readThumbnail(key:ByteArray,e:VaultEntry):ByteArray?=runCatching{unseal(key,thumb(e.id).readBytes(),"thumb:"+e.id)}.getOrNull()
+    fun writeThumbnail(key:ByteArray,e:VaultEntry,bytes:ByteArray){
+        val temp=File(dir,e.id+".thumb.tmp")
+        try{FileOutputStream(temp).use{it.write(seal(key,bytes,"thumb:"+e.id));it.fd.sync()};check(temp.renameTo(thumb(e.id)))}finally{temp.delete()}
+    }
+    fun rename(key:ByteArray,e:VaultEntry,name:String){
+        require(name.isNotBlank()&&name.length<=200&&name.none{it=='/'||it=='\\'||it.code<32})
+        val temp=File(dir,e.id+".rename.tmp")
+        val json=JSONObject().put("name",name).put("mime",e.mime).put("size",e.size).put("sha",e.sha).put("added",e.added)
+        try{FileOutputStream(temp).use{it.write(seal(key,json.toString().toByteArray(),"meta:"+e.id));it.fd.sync()};check(temp.renameTo(meta(e.id)))}finally{temp.delete()}
+    }
+    fun delete(e:VaultEntry){check(data(e.id).delete());check(meta(e.id).delete());thumb(e.id).delete()}
+    fun moveOut(key:ByteArray,e:VaultEntry){restore(key,e);delete(e)}
     companion object{const val CHUNK=256*1024}
 }
 internal class VaultReader(private val store:VaultStore,private val key:ByteArray,private val entry:VaultEntry,file:File):Closeable {

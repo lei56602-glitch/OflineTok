@@ -4,11 +4,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -96,7 +102,7 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
             ExoPlayer.Builder(context).build().apply{
                 val source=ProgressiveMediaSource.Factory(DataSource.Factory{VaultDataSource(store,secret,entry)})
                     .createMediaSource(MediaItem.fromUri(Uri.parse("vault://media/"+entry.id)))
-                setMediaSource(source);prepare();playWhenReady=true
+                setMediaSource(source);repeatMode=Player.REPEAT_MODE_ONE;prepare();playWhenReady=true
             }
         }
         DisposableEffect(player){
@@ -104,9 +110,22 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
             player.addListener(listener)
             onDispose{player.removeListener(listener);player.release();secret.fill(0)}
         }
-        Box(modifier,contentAlignment=Alignment.Center){
-            AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=true}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
-            if(failed)Button(onClick={compatibility=true}){Text("切换兼容解码")}
+        var paused by remember(entry.id){mutableStateOf(false)}
+        var position by remember(entry.id){mutableLongStateOf(0L)}
+        var duration by remember(entry.id){mutableLongStateOf(0L)}
+        fun toggle(){paused=!paused;player.playWhenReady=!paused}
+        LaunchedEffect(player){while(true){position=player.currentPosition.coerceAtLeast(0L);duration=player.duration.coerceAtLeast(0L);delay(250)}}
+        Column(modifier){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=false;isClickable=false}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
+                Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onDoubleTap={toggle()})})
+                if(paused)IconButton(onClick={toggle()}){Icon(Icons.Filled.PlayArrow,"继续播放",modifier=Modifier.size(42.dp))}
+                if(failed)Button(onClick={compatibility=true}){Text("切换兼容解码")}
+            }
+            if(!failed)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick={toggle()}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"播放"else"暂停")}
+                Slider(value=if(duration>0L)(position.toFloat()/duration).coerceIn(0f,1f)else 0f,onValueChange={fraction->if(duration>0L){position=(duration*fraction).toLong();player.seekTo(position)}},enabled=duration>0L,modifier=Modifier.weight(1f))
+            }
         }
     }
 }
@@ -136,7 +155,7 @@ private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modi
     }
     Column(modifier){
         Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-            if(playback!=null)VlcSurface(playback,Modifier.fillMaxSize())
+            if(playback!=null){VlcSurface(playback,Modifier.fillMaxSize());Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onDoubleTap={playing=!playing;playback.setPlaying(playing)})})}
             if(failed)Text("此私密视频暂无法解码")
         }
         if(playback!=null&&!failed){

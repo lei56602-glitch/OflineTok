@@ -455,7 +455,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Called only after Android or the filesystem has confirmed the operation. */
-    fun onVideoFileChanged(old: VideoItem, newName: String?) {
+    fun onVideoFileChanged(old: VideoItem, newName: String?, rescan:Boolean=true) {
         fileChangeEpoch++
         val replacement = newName?.let { name ->
             val newUri = if (old.uri.scheme == "file") {
@@ -485,9 +485,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _openedFeed.value = if (updated.isEmpty()) null else request.copy(items = updated, startIndex = request.startIndex.coerceIn(updated.indices))
         }
         persist()
-        viewModelScope.launch {
-            while (_loading.value || _scanning.value) delay(50)
-            load(forceScan = true)
+        if(rescan) refreshAfterFileOperations()
+    }
+    fun refreshAfterFileOperations(){
+        viewModelScope.launch{
+            while(_loading.value||_scanning.value)delay(50)
+            load(forceScan=true)
         }
     }
 
