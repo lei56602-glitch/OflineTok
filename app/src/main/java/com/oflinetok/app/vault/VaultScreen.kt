@@ -432,7 +432,7 @@ private fun VaultScreen(vm:AppViewModel,onClose:()->Unit,initial:ImportSource?,r
                 VaultPager(shown,previewStart?:preview!!,store,key,cache,onPage={preview=it.id},modifier=Modifier.fillMaxSize(),
                     controlsVisible=previewChrome,onToggleControls={previewChrome=!previewChrome;previewInteraction++},
                     onInteraction={previewInteraction++},onHoldControls={previewHold=it;previewInteraction++})
-                AnimatedVisibility(previewChrome,modifier=Modifier.align(Alignment.TopCenter),enter=fadeIn(),exit=fadeOut()){
+                androidx.compose.animation.AnimatedVisibility(previewChrome,modifier=Modifier.align(Alignment.TopCenter),enter=fadeIn(),exit=fadeOut()){
                     Box(Modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Black.copy(alpha=.75f),Color.Transparent)))){
                         header()
                     }
