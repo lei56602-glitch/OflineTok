@@ -17,6 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.delay
+import com.oflinetok.app.data.VideoThumbnails
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Star
@@ -30,7 +38,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
-import coil.compose.AsyncImage
 import com.oflinetok.app.data.VideoItem
 import com.oflinetok.app.data.VideoMeta
 
@@ -45,7 +52,21 @@ fun VideoGrid(
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
     val manage = LocalVideoFileActions.current
+    val context = LocalContext.current
+    val state = rememberLazyGridState()
+    LaunchedEffect(state, videos) {
+        snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged().collectLatest { last ->
+                if (last >= 0) {
+                    delay(180) // Do not queue old pages while the user scrolls rapidly.
+                    for (index in (last + 1)..minOf(last + 6, videos.lastIndex)) {
+                        VideoThumbnails.get(context).load(videos[index], prefetch = true)
+                    }
+                }
+            }
+    }
     LazyVerticalGrid(
+        state = state,
         columns = GridCells.Fixed(3),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -61,12 +82,7 @@ fun VideoGrid(
                     .background(Color(0xFF1A1A1A))
                     .combinedClickable(onClick = { onOpen(index) }, onLongClick = { manage(video) }),
             ) {
-                AsyncImage(
-                    model = video.uri,
-                    contentDescription = video.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                FastVideoThumbnail(video, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)

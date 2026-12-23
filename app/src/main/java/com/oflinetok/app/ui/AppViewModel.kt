@@ -248,10 +248,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             scanJob = launch {
                 _scanning.value = true
                 try {
-                    val (full, dups) = withContext(Dispatchers.IO) {
+                    val full = withContext(Dispatchers.IO) {
                         val scanned = if (needScan) repository.freshScan() else cached
-                        val full = repository.merge(indexed, scanned)
-                        full to runCatching { duplicateFinder.find(full, _meta.value) }.getOrDefault(emptyMap())
+                        repository.merge(indexed, scanned)
+                    }
+                    // Publish new files before the optional duplicate fingerprint pass.
+                    if (epoch == fileChangeEpoch) {
+                        val fullIds = full.mapTo(HashSet()) { it.id }
+                        applyVideos(full, _duplicates.value.filter { (copy, keep) -> copy in fullIds && keep in fullIds }, reshuffle = false)
+                    }
+                    val dups = withContext(Dispatchers.IO) {
+                        runCatching { duplicateFinder.find(full, _meta.value) }.getOrDefault(emptyMap())
                     }
                     if (needScan) lastScanAt = System.currentTimeMillis()
                     lastDuplicateCheck = full.map { it.id }

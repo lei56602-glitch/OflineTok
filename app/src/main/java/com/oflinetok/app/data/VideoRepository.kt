@@ -46,6 +46,7 @@ class VideoRepository(private val context: Context) {
             MediaStore.Video.Media.DISPLAY_NAME,
             MediaStore.Video.Media.DURATION,
             MediaStore.Video.Media.DATE_ADDED,
+            MediaStore.Video.Media.DATE_MODIFIED,
             MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DATA,
@@ -61,6 +62,7 @@ class VideoRepository(private val context: Context) {
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
             val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
             val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+            val modifiedCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_MODIFIED)
             val folderCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
             val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
             val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
@@ -75,6 +77,7 @@ class VideoRepository(private val context: Context) {
                     name = fileName.substringBeforeLast('.'),
                     durationMs = cursor.getLong(durationCol),
                     dateAdded = cursor.getLong(dateCol),
+                    dateModified = cursor.getLong(modifiedCol),
                     folder = cursor.getString(folderCol),
                     fileName = fileName,
                     path = if (relCol >= 0) cursor.getString(relCol).orEmpty() else relativeDir(absolute),

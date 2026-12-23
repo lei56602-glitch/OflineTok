@@ -1,5 +1,6 @@
 package com.oflinetok.app.ui
 
+import kotlinx.coroutines.delay
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import androidx.core.view.WindowCompat
@@ -113,7 +114,12 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
     val aiReady = ai.state.collectAsStateWithLifecycle().value is AiState.Ready
     val visibleVideos by vm.visibleVideos.collectAsStateWithLifecycle()
     val tagNames = vm.allTags.collectAsStateWithLifecycle().value.map { it.tag }
-    LaunchedEffect(aiReady, visibleVideos) { if (aiReady) ai.index(visibleVideos) }
+    LaunchedEffect(aiReady, visibleVideos) {
+        if (aiReady) {
+            delay(2000) // Give the initial video list and visible covers priority over AI indexing.
+            ai.index(visibleVideos)
+        }
+    }
     LaunchedEffect(aiReady, tagNames) { if (aiReady) ai.prepareTags(tagNames) }
     val aiVersion by ai.version.collectAsStateWithLifecycle()
     val tagSignature by vm.tagSignature.collectAsStateWithLifecycle()

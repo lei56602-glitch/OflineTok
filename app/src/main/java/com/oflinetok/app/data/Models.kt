@@ -14,6 +14,7 @@ data class VideoItem(
     /** Directory relative to shared storage, e.g. "DCIM/Camera/". Used to match backups. */
     val path: String,
     val size: Long,
+    val dateModified: Long = dateAdded,
 )
 
 data class VideoMeta(
