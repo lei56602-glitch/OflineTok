@@ -1,7 +1,10 @@
 package com.oflinetok.app.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -32,6 +35,7 @@ import com.oflinetok.app.data.VideoItem
 import com.oflinetok.app.data.VideoMeta
 
 /** Three-column grid of 9:16 thumbnails, like a TikTok profile. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VideoGrid(
     videos: List<VideoItem>,
@@ -40,6 +44,7 @@ fun VideoGrid(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(0.dp),
 ) {
+    val manage = LocalVideoFileActions.current
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -54,7 +59,7 @@ fun VideoGrid(
                 Modifier
                     .aspectRatio(9f / 16f)
                     .background(Color(0xFF1A1A1A))
-                    .clickable { onOpen(index) },
+                    .combinedClickable(onClick = { onOpen(index) }, onLongClick = { manage(video) }),
             ) {
                 AsyncImage(
                     model = video.uri,
@@ -69,6 +74,8 @@ fun VideoGrid(
                         .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
                         .padding(horizontal = 6.dp, vertical = 4.dp),
                 ) {
+                    Column {
+                    Text(video.name, color = Color.White, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -82,6 +89,7 @@ fun VideoGrid(
                         if (m?.favorite == true) {
                             Icon(Icons.Filled.Star, null, tint = TokGold, modifier = Modifier.size(12.dp))
                         }
+                    }
                     }
                 }
             }

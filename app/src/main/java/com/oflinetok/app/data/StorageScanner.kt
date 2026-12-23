@@ -152,11 +152,16 @@ class StorageScanner(indexFile: File) {
     }
 
     companion object {
-        private const val MAGIC = 0x4F545333 // "OTS3"
+        private const val MAGIC = 0x4F545334 // "OTS3"
         private const val PARALLELISM = 4
         private const val MAX_DEPTH = 16
         const val MIN_SIZE_BYTES = 50_000L // Skips broken stubs and tiny cache fragments.
-        val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mkv", "webm", "3gp", "3g2", "mov", "ts", "avi", "flv")
+        val VIDEO_EXTENSIONS = setOf(
+            "mp4", "m4v", "mkv", "webm", "3gp", "3g2", "mov", "qt", "ts", "mts", "m2ts", "m2t",
+            "avi", "flv", "f4v", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg", "mpe", "m1v", "m2v",
+            "vob", "ogv", "divx", "xvid", "mxf", "dv", "gxf", "m2p", "ps", "nut",
+            "nsv", "amv", "roq", "y4m", "av1", "h264", "h265", "hevc", "avc", "vp8", "vp9",
+        )
         private val NOT_VIDEO_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "dng", "raw", "svg", "ico",
             "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "amr", "mid",

@@ -108,6 +108,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val duplicatesFile = java.io.File(app.filesDir, "duplicates.tsv")
     private var scanJob: Job? = null
     private var lastScanAt = 0L
+    private var fileChangeEpoch = 0L
+    private val pendingRenames = mutableListOf<VideoItem>()
     private var lastDuplicateCheck: List<Long>? = null
 
     private val _meta = MutableStateFlow<Map<Long, VideoMeta>>(emptyMap())
@@ -223,10 +225,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (_loading.value) return
         viewModelScope.launch {
             _loading.value = true
+            val epoch = fileChangeEpoch
             metaLoad.join() // A tag-filtered feed needs the tags before it can shuffle.
             val canScan = VideoRepository.canScanAllFiles()
             val indexed = withContext(Dispatchers.IO) { runCatching { repository.queryMediaStore() }.getOrDefault(emptyList()) }
-            val cached = if (canScan) withContext(Dispatchers.IO) { repository.cachedScan() } else emptyList()
+            val cached = if (canScan) withContext(Dispatchers.IO) { repository.cachedScan().filter { !forceScan || it.uri.path?.let { path -> java.io.File(path).isFile } == true } } else emptyList()
             val savedDups = if (_duplicates.value.isEmpty()) {
                 withContext(Dispatchers.IO) { DuplicateFinder.load(duplicatesFile) }
             } else {
@@ -234,7 +237,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             val quick = repository.merge(indexed, cached)
             val ids = quick.mapTo(HashSet()) { it.id }
-            applyVideos(quick, savedDups.filter { (copy, keep) -> copy in ids && keep in ids }, reshuffle = true)
+            if (epoch == fileChangeEpoch) applyVideos(quick, savedDups.filter { (copy, keep) -> copy in ids && keep in ids }, reshuffle = true)
             _loading.value = false
             _loaded.value = true
             scheduleExport() // Also creates the first backup for tags made before backups existed.
@@ -253,7 +256,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (needScan) lastScanAt = System.currentTimeMillis()
                     lastDuplicateCheck = full.map { it.id }
                     withContext(Dispatchers.IO) { DuplicateFinder.save(duplicatesFile, dups) }
-                    applyVideos(full, dups, reshuffle = false)
+                    if (epoch == fileChangeEpoch) applyVideos(full, dups, reshuffle = false)
                 } finally {
                     _scanning.value = false
                 }
@@ -264,6 +267,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Swaps in a new video list. Reshuffles only when asked (or the feed is empty), never mid-scroll. */
     private fun applyVideos(list: List<VideoItem>, dups: Map<Long, Long>, reshuffle: Boolean) {
         val before = visibleNow().map { it.id }
+        val migration = pendingRenames.iterator()
+        var migrated = false
+        while (migration.hasNext()) {
+            val old = migration.next()
+            val actual = list.firstOrNull { it.id == old.id && it.fileName == old.fileName }
+                ?: list.firstOrNull { it.fileName == old.fileName && it.path.trim('/') == old.path.trim('/') && it.size == old.size }
+            if (actual != null) {
+                if (actual.id != old.id) {
+                    val previous = _meta.value[old.id]
+                    if (previous != null) {
+                        _meta.update { (it - old.id) + (actual.id to previous) }
+                        migrated = true
+                    }
+                }
+                migration.remove()
+            }
+        }
+        if (migrated) persist()
         _videos.value = list
         _duplicates.value = dups
         val changed = visibleNow().map { it.id } != before
@@ -401,6 +422,42 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         if (items.isEmpty()) return
         _openedFeed.value = FeedRequest(title, items, startIndex.coerceIn(items.indices), showHidden)
+    }
+
+    /** Called only after Android or the filesystem has confirmed the operation. */
+    fun onVideoFileChanged(old: VideoItem, newName: String?) {
+        fileChangeEpoch++
+        val replacement = newName?.let { name ->
+            val newUri = if (old.uri.scheme == "file") {
+                val oldFile = java.io.File(requireNotNull(old.uri.path))
+                Uri.fromFile(java.io.File(oldFile.parentFile, name))
+            } else old.uri
+            val id = if (newUri.scheme == "file") VideoRepository.stableId(requireNotNull(newUri.path)) else old.id
+            old.copy(id = id, uri = newUri, name = name.substringBeforeLast('.'), fileName = name)
+        }
+        val previous = _meta.value[old.id]
+        _meta.update { map ->
+            if (replacement != null && previous != null) (map - old.id) + (replacement.id to previous)
+            else map - old.id
+        }
+        if (replacement != null) pendingRenames.add(replacement)
+        _duplicates.update { map -> map.filter { it.key != old.id && it.value != old.id } }
+        fun replace(items: List<VideoItem>) = items.mapNotNull { if (it.id == old.id) replacement else it }
+        _videos.update { replace(it) }
+        val next = replace(mainFeed.toList())
+        mainFeed.clear()
+        mainFeed.addAll(next)
+        mainFeedPage = mainFeedPage.coerceIn(0, (next.size - 1).coerceAtLeast(0))
+        feedVersion++
+        _openedFeed.value?.let { request ->
+            val updated = replace(request.items)
+            _openedFeed.value = if (updated.isEmpty()) null else request.copy(items = updated, startIndex = request.startIndex.coerceIn(updated.indices))
+        }
+        persist()
+        viewModelScope.launch {
+            while (_loading.value || _scanning.value) delay(50)
+            load(forceScan = true)
+        }
     }
 
     fun closeFeed() {

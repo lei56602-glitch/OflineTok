@@ -317,6 +317,7 @@ private fun VideoFeed(
     val aiTags by vm.aiTags.collectAsStateWithLifecycle()
     var aiTagMenu by remember { mutableStateOf<Pair<VideoItem, String>?>(null) }
     val snackbar = remember { SnackbarHostState() }
+    val manageFile = LocalVideoFileActions.current
     // Blocked videos drop out at once (and come back in place on Undo). items.size is a key so the
     // growing Home feed is re-read when new rounds are appended.
     val shown = remember(items, items.size, meta, showHidden) {
@@ -412,6 +413,7 @@ private fun VideoFeed(
                 aiTags = aiTags[item.id].orEmpty(),
                 onAiTagClick = { tag -> aiTagMenu = item to tag },
                 onShare = { shareVideo(context, item) },
+                onManageFile = { manageFile(item) },
                 onToggleBlocked = {
                     val nowBlocked = !(meta[item.id]?.blocked ?: false)
                     vm.setBlocked(item.id, nowBlocked)
@@ -498,6 +500,7 @@ private fun VideoPage(
     aiTags: List<String>,
     onAiTagClick: (String) -> Unit,
     onShare: () -> Unit,
+    onManageFile: () -> Unit,
     onToggleBlocked: () -> Unit,
     onTagClick: (String) -> Unit,
 ) {
@@ -670,7 +673,7 @@ private fun VideoPage(
                 label = if (meta.tags.isEmpty()) "标签" else "${meta.tags.size} 个标签",
                 onClick = onEditTags,
             )
-            MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked)
+            MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked, onManageFile = onManageFile)
         }
 
         }
@@ -740,11 +743,12 @@ private fun AiTagDialog(
 
 /** The ⋮ button: Share and "不再显示此视频". */
 @Composable
-private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: () -> Unit) {
+private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: () -> Unit, onManageFile: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         SideAction(icon = Icons.Filled.MoreVert, tint = Color.White, label = "更多", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("重命名／彻底删除") }, onClick = { open = false; onManageFile() })
             DropdownMenuItem(
                 text = { Text("分享") },
                 leadingIcon = { Icon(Icons.Filled.Share, null) },

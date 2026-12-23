@@ -164,6 +164,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
         }
     }
 
+    VideoFileActions(vm) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         Scaffold(
             containerColor = Color.Black,
@@ -217,6 +218,7 @@ fun OflineTokRoot(vm: AppViewModel = viewModel(), updates: UpdateViewModel = vie
                 onToggleLandscape = toggleLandscape,
             )
         }
+    }
     }
 }
 

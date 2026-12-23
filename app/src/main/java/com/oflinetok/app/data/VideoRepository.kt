@@ -137,7 +137,7 @@ class VideoRepository(private val context: Context) {
          * Negative ids for scanned files, so they never collide with MediaStore ids (always positive)
          * and stay the same between launches. FNV-1a over the absolute path.
          */
-        private fun stableId(path: String): Long {
+        fun stableId(path: String): Long {
             var h = -0x340d631b7bdddcdbL
             for (c in path) {
                 h = h xor c.code.toLong()
