@@ -120,9 +120,15 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
         }
         if (photos.isEmpty()) loading = true
         delay(80)
-        val result = withContext(Dispatchers.IO) { runCatching { GalleryRepository.photos(context) } }
-        result.onSuccess { photos = it; error = false }.onFailure { error = true }
-        loading = false
+        val quick=withContext(Dispatchers.IO){runCatching{GalleryRepository.photos(context,refresh=false)}}
+        quick.onSuccess{photos=it;error=false}.onFailure{error=true}
+        val fullScan=com.oflinetok.app.data.VideoRepository.canScanAllFiles()
+        loading=fullScan&&photos.isEmpty()
+        if(fullScan){
+            val result=withContext(Dispatchers.IO){runCatching{GalleryRepository.photos(context,refresh=true)}}
+            result.onSuccess{photos=it;error=false}.onFailure{if(photos.isEmpty())error=true}
+        }
+        loading=false
     }
 
     val viewerOpen = opened != null || editing != null
@@ -290,9 +296,12 @@ internal fun PhotoViewer(
                 IconButton(onClick = { onEdit(current) }) { Icon(Icons.Filled.Edit, "编辑图片", tint = Color.White) }
                 IconButton(onClick = { details = true }) { Icon(Icons.Filled.Info, "图片信息", tint = Color.White) }
                 IconButton(onClick = {
-                    val share = Intent(Intent.ACTION_SEND).setType(current.mimeType).putExtra(Intent.EXTRA_STREAM, current.uri)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    runCatching { context.startActivity(Intent.createChooser(share, "分享图片")) }
+                    runCatching{
+                        val uri=if(current.uri.scheme=="file")androidx.core.content.FileProvider.getUriForFile(context,context.packageName+".files",java.io.File(requireNotNull(current.uri.path)))else current.uri
+                        val share=Intent(Intent.ACTION_SEND).setType(current.mimeType).putExtra(Intent.EXTRA_STREAM,uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        context.startActivity(Intent.createChooser(share,"分享图片"))
+                    }
                 }) { Icon(Icons.Filled.Share, "分享图片", tint = Color.White) }
                 if(manageAllowed) IconButton(onClick = { onManage(current) }) { Icon(Icons.Filled.MoreVert, "图片管理", tint = Color.White) }
             }

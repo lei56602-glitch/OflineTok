@@ -104,6 +104,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.preload.DefaultPreloadManager
+import androidx.media3.exoplayer.source.preload.TargetPreloadStatusControl
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -338,13 +349,40 @@ private fun VideoFeed(
     }
     val shownCount by rememberUpdatedState(shown.size)
 
-    val player = remember {
-        ExoPlayer.Builder(context).build().apply { repeatMode = Player.REPEAT_MODE_ONE }
+    // The single active decoder shares the next/previous clips' compressed sample preload.
+    // This avoids keeping several hardware video decoders alive at once.
+    val preloadIndex=remember{AtomicInteger(initialPage)}
+    val preloadEnabled=remember{AtomicBoolean(active)}
+    val preloadBuilder=remember{
+        val target=TargetPreloadStatusControl<Int>{index->
+            if(preloadEnabled.get()&&abs(index-preloadIndex.get())==1)
+                DefaultPreloadManager.Status(DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS,1500L)
+            else null
+        }
+        DefaultPreloadManager.Builder(context,target)
+            .setRenderersFactory(DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(context,
+                DefaultExtractorsFactory().setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS)))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(3000,12000,200,750).build())
+    }
+    val preload=remember{preloadBuilder.build()}
+    val player=remember{preloadBuilder.buildExoPlayer().apply{repeatMode=Player.REPEAT_MODE_ONE}}
+    val registered=remember{mutableMapOf<MediaItem,Int>()}
+    val preferCompat=remember{mutableSetOf<Long>()}
+    fun mediaItem(video:VideoItem)=MediaItem.Builder().setUri(video.uri).setMediaId(video.id.toString()).build()
+    fun ensureSource(video:VideoItem,index:Int):MediaItem{
+        val media=mediaItem(video)
+        if(registered[media]!=null&&registered[media]!=index&&player.currentMediaItem!=media){
+            preload.remove(media);registered.remove(media)
+        }
+        if(media !in registered){preload.add(media,index);registered[media]=index}
+        return media
     }
     var loadedVideo by remember { mutableStateOf<VideoItem?>(null) }
     DisposableEffect(player) { onDispose {
         loadedVideo?.let { video -> runCatching { vm.savePlaybackPosition(video, player.currentPosition, player.duration) } }
         player.release()
+        preload.release()
     } }
 
     // Pages are tracked so a newly settled page never inherits the previous page's state.
@@ -355,6 +393,7 @@ private fun VideoFeed(
     var compatPage by remember { mutableIntStateOf(-1) }
     var compatReady by remember { mutableStateOf(false) }
     var compatFailed by remember { mutableStateOf(false) }
+    var startupAt by remember { mutableLongStateOf(0L) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -364,6 +403,9 @@ private fun VideoFeed(
             }
 
             override fun onRenderedFirstFrame() {
+                if(renderedPage!=loadedPage){
+                    android.util.Log.d("XiaoLiPlayback","Media3 first frame "+(android.os.SystemClock.elapsedRealtime()-startupAt)+" ms; "+loadedVideo?.fileName?.substringAfterLast('.')?.lowercase())
+                }
                 renderedPage = loadedPage
             }
 
@@ -399,17 +441,68 @@ private fun VideoFeed(
         compatReady = false
         compatFailed = false
         compatPage = -1
+        startupAt=android.os.SystemClock.elapsedRealtime()
+        preloadIndex.set(settledPage)
+        preload.setCurrentPlayingIndex(settledPage)
         if (current != null) {
-            if (current.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST) {
+            if (current.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||current.id in preferCompat) {
                 player.stop()
+                player.clearMediaItems()
                 compatPage = settledPage
             } else {
                 loadedVideo = current
-                player.setMediaItem(MediaItem.fromUri(current.uri), vm.resumePosition(current))
+                val media=ensureSource(current,settledPage)
+                val source=preload.getMediaSource(media)
+                if(source!=null)player.setMediaSource(source,vm.resumePosition(current))
+                else player.setMediaItem(media,vm.resumePosition(current))
                 player.prepare()
             }
         } else {
-            player.stop()
+            player.stop();player.clearMediaItems()
+        }
+    }
+
+    LaunchedEffect(settledPage,current?.id,shown.size,active){
+        preloadEnabled.set(active)
+        preloadIndex.set(settledPage)
+        preload.setCurrentPlayingIndex(settledPage)
+        val wanted=mutableSetOf<MediaItem>()
+        for(index in (settledPage-1)..(settledPage+1)){
+            val video=shown.getOrNull(index)?:continue
+            if(index!=settledPage&&!active)continue
+            if(video.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||video.id in preferCompat)continue
+            wanted+=ensureSource(video,index)
+        }
+        // The currently attached source must outlive the decoder. Evict only detached neighbours.
+        player.currentMediaItem?.let{wanted+=it}
+        registered.keys.filter{it !in wanted}.toList().forEach{media->preload.remove(media);registered.remove(media)}
+        preload.invalidate()
+        if(active){
+            val neighbours=listOf(settledPage-1,settledPage+1).mapNotNull{shown.getOrNull(it)}
+                .filter{it.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||it.id in preferCompat}
+            if(neighbours.isNotEmpty()){
+                delay(300)
+                withContext(Dispatchers.IO){
+                    runCatching{VlcPlayback.prewarm(context)}
+                    for(video in neighbours){
+                        // Warm just the file header, not a second native video decoder.
+                        runCatching{context.contentResolver.openInputStream(video.uri)?.use{input->
+                            val buffer=ByteArray(128*1024)
+                            repeat(4){if(input.read(buffer)<=0)return@use}
+                        }}
+                    }
+                }
+            }
+        }
+    }
+    // A malformed or uncommon TS can stall without delivering an explicit decoder error.
+    // Give Media3's accelerated parser a chance, then switch to the compatible engine once.
+    LaunchedEffect(current?.id,loadedPage,renderedPage,compatPage,active){
+        val ext=current?.fileName?.substringAfterLast('.')?.lowercase()
+        if(active&&current!=null&&ext in setOf("ts","mts","m2ts","m2t")&&
+            loadedPage==settledPage&&renderedPage!=settledPage&&compatPage!=settledPage){
+            delay(1800)
+            if(renderedPage!=settledPage&&compatPage!=settledPage)compatPage=settledPage
         }
     }
 
@@ -428,10 +521,18 @@ private fun VideoFeed(
     LaunchedEffect(useCompat, compatible) {
         if (useCompat) {
             player.stop()
+            player.clearMediaItems()
+            loadedVideo=null
             compatReady = false
             compatFailed = compatible == null
             compatible?.observe(
-                onReady = { compatReady = true },
+                onReady = {
+                    if(!compatReady){
+                        current?.let{preferCompat.add(it.id)}
+                        android.util.Log.d("XiaoLiPlayback","VLC first frame "+(android.os.SystemClock.elapsedRealtime()-startupAt)+" ms")
+                    }
+                    compatReady = true
+                },
                 onFailure = { compatFailed = true },
                 onAspect = { videoAspect = it },
             )

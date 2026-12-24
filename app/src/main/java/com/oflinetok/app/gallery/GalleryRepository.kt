@@ -28,6 +28,11 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.webkit.MimeTypeMap
+import com.oflinetok.app.data.SharedMediaIndex
+import com.oflinetok.app.data.VideoRepository
+import com.oflinetok.app.data.StorageScanner
 import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 
@@ -55,20 +60,38 @@ internal val photoPermissions: Array<String> = when {
 
 internal fun hasPhotoPermission(context: Context): Boolean {
     val permission = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE
-    return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED ||
+    return (Build.VERSION.SDK_INT>=30&&Environment.isExternalStorageManager()) ||
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED ||
         hasPartialPhotoAccess(context)
 }
 
 internal fun hasPartialPhotoAccess(context: Context): Boolean =
-    Build.VERSION.SDK_INT >= 34 &&
+    Build.VERSION.SDK_INT >= 34 && !Environment.isExternalStorageManager() &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) != PackageManager.PERMISSION_GRANTED &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
 
-/** Intentionally never queries MediaStore.Video or MediaStore.Files. */
+/** MediaStore first, plus readable image files outside the system gallery index. */
 internal object GalleryRepository {
     val collection: Uri get() = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
 
-    fun photos(context: Context): List<GalleryPhoto> {
+    fun photos(context:Context,refresh:Boolean=true):List<GalleryPhoto>{
+        val indexed=runCatching{indexedPhotos(context)}.getOrDefault(emptyList())
+        if(!hasPhotoPermission(context)||!VideoRepository.canScanAllFiles())return indexed
+        val files=runCatching{if(refresh)SharedMediaIndex.fresh(context)else SharedMediaIndex.cached(context)}.getOrDefault(emptyList())
+        val known=indexed.mapNotNullTo(HashSet()){it.absolutePath}
+        return (indexed+files.filter{SharedMediaIndex.isImage(it)&&it.file.absolutePath !in known}.map(::filePhoto))
+            .sortedByDescending{it.dateAdded}
+    }
+    private fun filePhoto(found:StorageScanner.FoundVideo):GalleryPhoto{
+        val file=found.file
+        val ext=file.extension.lowercase()
+        val mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.takeIf{it.startsWith("image/")}
+            ?:when(ext){"jpg","jpeg","jpe","jfif"->"image/jpeg";"svg"->"image/svg+xml";else->"image/"+ext}
+        return GalleryPhoto(VideoRepository.stableId(file.absolutePath),Uri.fromFile(file),file.name,mime,
+            "file:"+file.parent.orEmpty(),file.parentFile?.name.orEmpty().ifBlank{"其他图片"},
+            found.modified/1000,found.modified/1000,found.size,0,0,file.absolutePath)
+    }
+    private fun indexedPhotos(context: Context): List<GalleryPhoto> {
         val source = if (Build.VERSION.SDK_INT >= 29) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
             else collection
         val projection = arrayOf(

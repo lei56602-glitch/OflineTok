@@ -15,7 +15,8 @@ import java.util.concurrent.Future
  *    has the same entries, so it isn't listed again; only its videos are re-checked.
  *  - Top-level folders are walked in parallel.
  */
-class StorageScanner(indexFile: File) {
+class StorageScanner(indexFile: File, private val mediaExtensions:Set<String> = VIDEO_EXTENSIONS,
+    private val minSizeBytes:Long = MIN_SIZE_BYTES) {
 
     /** A video file found in a folder. */
     class FoundVideo(val file: File, val size: Long, val modified: Long, val root: File)
@@ -55,7 +56,7 @@ class StorageScanner(indexFile: File) {
         dir: File, root: File, depth: Int,
         previous: Map<String, Folder>, next: MutableMap<String, Folder>, found: MutableList<FoundVideo>,
     ) {
-        if (depth > MAX_DEPTH) return
+        if (depth > MAX_DEPTH || java.nio.file.Files.isSymbolicLink(dir.toPath())) return
         val subfolders = visit(dir, root, previous, next, found) ?: return
         for (name in subfolders) walk(File(dir, name), root, depth + 1, previous, next, found)
     }
@@ -76,7 +77,7 @@ class StorageScanner(indexFile: File) {
         }
         next[dir.path] = folder
         for (v in folder.videos) {
-            if (v.size >= MIN_SIZE_BYTES) found += FoundVideo(File(dir, v.name), v.size, v.modified, root)
+            if (v.size >= minSizeBytes) found += FoundVideo(File(dir, v.name), v.size, v.modified, root)
         }
         return folder.subfolders
     }
@@ -88,10 +89,10 @@ class StorageScanner(indexFile: File) {
         for (name in names) {
             val ext = name.substringAfterLast('.', "").lowercase()
             when {
-                ext in VIDEO_EXTENSIONS -> File(dir, name).let { f ->
+                ext in mediaExtensions -> File(dir, name).let { f ->
                     if (f.isFile) videos += Video(name, f.length(), f.lastModified()) else subfolders += name
                 }
-                ext in NOT_VIDEO_EXTENSIONS -> Unit // A photo, song, document… no need to look closer.
+                ext in NOT_VIDEO_EXTENSIONS -> if(File(dir,name).isDirectory)subfolders += name
                 name.equals(".thumbnails", true) || name.startsWith(".trash", true) || name.equals("LOST.DIR", true) -> Unit
                 File(dir, name).isDirectory -> subfolders += name
             }
@@ -146,15 +147,15 @@ class StorageScanner(indexFile: File) {
     fun cached(roots: List<File>): List<FoundVideo> {
         val folders = load()
         return folders.flatMap { (path, f) ->
-            val root = roots.firstOrNull { path.startsWith(it.path) } ?: return@flatMap emptyList()
-            f.videos.filter { it.size >= MIN_SIZE_BYTES }.map { FoundVideo(File(path, it.name), it.size, it.modified, root) }
+            val root = roots.firstOrNull { path==it.path||path.startsWith(it.path+File.separator) } ?: return@flatMap emptyList()
+            f.videos.filter { it.size >= minSizeBytes }.map { FoundVideo(File(path, it.name), it.size, it.modified, root) }
         }
     }
 
     companion object {
         private const val MAGIC = 0x4F545334 // "OTS3"
         private const val PARALLELISM = 4
-        private const val MAX_DEPTH = 16
+        private const val MAX_DEPTH = 64
         const val MIN_SIZE_BYTES = 50_000L // Skips broken stubs and tiny cache fragments.
         val VIDEO_EXTENSIONS = setOf(
             "mp4", "m4v", "mkv", "webm", "3gp", "3g2", "mov", "qt", "ts", "mts", "m2ts", "m2t",
@@ -162,6 +163,8 @@ class StorageScanner(indexFile: File) {
             "vob", "ogv", "divx", "xvid", "mxf", "dv", "gxf", "m2p", "ps", "nut",
             "nsv", "amv", "roq", "y4m", "av1", "h264", "h265", "hevc", "avc", "vp8", "vp9",
         )
+        val IMAGE_EXTENSIONS = setOf("jpg","jpeg","jpe","jfif","png","gif","webp","heic","heif","avif",
+            "bmp","tif","tiff","dng","raw","arw","cr2","cr3","nef","nrw","rw2","raf","orf","srw","ico","svg","jxl","psd")
         private val NOT_VIDEO_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "bmp", "dng", "raw", "svg", "ico",
             "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "amr", "mid",

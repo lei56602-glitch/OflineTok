@@ -121,6 +121,8 @@ fun OflineTokRoot(
     var partialOnly by remember { mutableStateOf(hasPartialAccessOnly(context)) }
     var photoGranted by remember { mutableStateOf(hasPhotoPermission(context)) }
     var accessAttempted by rememberSaveable { mutableStateOf(context.getSharedPreferences("ui",0).getBoolean("media_access_requested",false)) }
+    var allFilesPrompted by rememberSaveable{mutableStateOf(context.getSharedPreferences("ui",0).getBoolean("all_files_choice_v2",false))}
+    fun rememberAllFilesChoice(){allFilesPrompted=true;context.getSharedPreferences("ui",0).edit().putBoolean("all_files_choice_v2",true).apply()}
     var mediaRevision by remember { mutableIntStateOf(0) }
 
     val launcher = rememberLauncherForActivityResult(
@@ -144,7 +146,9 @@ fun OflineTokRoot(
         val nowAllFiles = VideoRepository.canScanAllFiles()
         val gained = nowAllFiles && !allFiles
         allFiles = nowAllFiles
-        if (permitted) vm.load(forceScan = gained)
+        if (permitted) {
+            if(gained)vm.refreshAfterFileOperations() else vm.load()
+        }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.flushExport() }
 
@@ -282,8 +286,9 @@ fun OflineTokRoot(
                     if (!externalError && openedFeed == null) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("正在打开视频…")
                     }
-                } else if ((!accessAttempted && (!permitted || !photoGranted)) || (tab != Tab.Photos && tab != Tab.Search && !permitted)) {
-                    PermissionScreen(onRequest = { launcher.launch(mediaPermissions) })
+                } else if ((Build.VERSION.SDK_INT>=30&&!allFiles&&!allFilesPrompted) || (!accessAttempted && (!permitted || !photoGranted)) || (tab != Tab.Photos && tab != Tab.Search && !permitted)) {
+                    PermissionScreen(onRequest = { rememberAllFilesChoice();launcher.launch(mediaPermissions) },
+                        onAllFiles={rememberAllFilesChoice();openAllFilesAccessSettings(context)})
                 } else {
                     val pageAlpha=remember(tab){Animatable(if(tab==Tab.Home)1f else .65f)}
                     LaunchedEffect(tab){pageAlpha.animateTo(1f,tween(180))}

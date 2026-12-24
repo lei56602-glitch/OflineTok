@@ -24,7 +24,7 @@ class VideoRepository(private val context: Context) {
     /** A gallery video with its absolute path, used to avoid listing a file twice. */
     class Indexed(val item: VideoItem, val absolutePath: String?)
 
-    private val scanner = StorageScanner(File(context.filesDir, "storage_index.bin"))
+    // Photos and videos share the same directory traversal and persisted index.
 
     /** Gallery + scanned files, without duplicates of the same path, newest first. */
     fun merge(indexed: List<Indexed>, scanned: List<VideoItem>): List<VideoItem> {
@@ -91,25 +91,17 @@ class VideoRepository(private val context: Context) {
     }
 
     /** What the last storage walk found (possibly slightly out of date), without touching storage. */
-    fun cachedScan(): List<VideoItem> = runCatching { scanner.cached(storageRoots).map(::toItem) }.getOrDefault(emptyList())
+    fun cachedScan(): List<VideoItem> = runCatching { SharedMediaIndex.cached(context).filter(SharedMediaIndex::isVideo).map(::toItem) }.getOrDefault(emptyList())
 
     /** Walks every storage volume, re-reading only folders that changed since last time. */
-    fun freshScan(): List<VideoItem> = scanner.scan(storageRoots).map(::toItem)
+    fun freshScan(): List<VideoItem> = SharedMediaIndex.fresh(context).filter(SharedMediaIndex::isVideo).map(::toItem)
 
     private fun toItem(v: StorageScanner.FoundVideo): VideoItem {
         val relDir = v.file.parentFile?.path.orEmpty().removePrefix(v.root.path).trim('/') + "/"
         return fileItem(v.file, v.size, v.modified, relDir)
     }
 
-    /** Internal storage plus SD cards / USB drives. */
-    @Suppress("DEPRECATION")
-    private val storageRoots: List<File> by lazy {
-        val primary = Environment.getExternalStorageDirectory()
-        val others = context.getExternalFilesDirs(null).drop(1).mapNotNull { appDir ->
-            appDir?.absolutePath?.substringBefore("/Android/data/")?.let(::File)
-        }
-        (listOf(primary) + others).distinctBy { it.absolutePath }
-    }
+    private val storageRoots:List<File> get()=SharedMediaIndex.roots(context)
 
     private fun fileItem(f: File, size: Long, modified: Long, relDir: String) = VideoItem(
         id = stableId(f.absolutePath),

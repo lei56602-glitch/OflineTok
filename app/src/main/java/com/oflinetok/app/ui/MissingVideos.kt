@@ -63,17 +63,17 @@ fun MissingVideosCard(onAllow: () -> Unit, onHelp: () -> Unit, onHide: () -> Uni
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
-        Text("有视频未显示？", fontWeight = FontWeight.SemiBold)
+        Text("完整文件扫描", fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(2.dp))
         Text(
-            "部分应用的视频可能不会出现在系统相册中。" +
+            "部分图片和视频不会出现在系统相册中。" +
                 "授予所有文件访问权限后，小李视频将扫描可访问的存储空间。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = onAllow) { Text("允许") }
-            TextButton(onClick = onHelp) { Text("Telegram 帮助") }
+            TextButton(onClick = onHelp) { Text("查看说明") }
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onHide) { Text("暂不") }
         }

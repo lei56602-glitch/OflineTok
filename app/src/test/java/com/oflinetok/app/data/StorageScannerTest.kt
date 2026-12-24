@@ -79,4 +79,20 @@ class StorageScannerTest {
         val found = StorageScanner(index).scan(listOf(root)).single()
         assertEquals(90_000L, found.size)
     }
+
+    @Test
+    fun sharedIndexIncludesImagesAndSmallMediaOutsideGallery(){
+        val root=tmp.newFolder("shared")
+        video(root,"Download/hidden/.nomedia",bytes=1)
+        video(root,"Download/hidden/small.ts",bytes=100)
+        video(root,"Download/hidden/photo.webp",bytes=100)
+        video(root,"Android/media/demo/inside.jpg",bytes=300)
+        video(root,"Android/data/demo/private.jpg",bytes=300)
+        video(root,"Download/empty.mp4",bytes=0)
+        val scanner=StorageScanner(File(tmp.root,"shared.bin"),StorageScanner.VIDEO_EXTENSIONS+StorageScanner.IMAGE_EXTENSIONS,1L)
+        val expected=listOf("shared/Android/media/demo/inside.jpg","shared/Download/hidden/photo.webp","shared/Download/hidden/small.ts")
+        assertEquals(expected,names(scanner.scan(listOf(root))))
+        assertEquals(expected,names(scanner.cached(listOf(root))))
+    }
+
 }

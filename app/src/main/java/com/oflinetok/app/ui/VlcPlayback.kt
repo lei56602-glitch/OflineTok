@@ -16,7 +16,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 internal val COMPAT_FIRST = setOf(
     "avi", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg", "mpe", "vob", "flv",
     "f4v", "divx", "xvid", "mxf", "dv", "gxf", "m1v", "m2v", "ogv", "nut",
-    "amv", "nsv", "roq", "y4m", "ps", "m2p", "h264", "h265", "hevc", "avc",
+    "amv", "nsv", "roq", "y4m", "ps", "m2p", "h264", "h265", "hevc", "avc", "mts", "m2ts", "m2t",
 )
 internal interface PlaybackTimeline {
     val duration: Long
@@ -29,9 +29,17 @@ internal class ExoTimeline(private val player: ExoPlayer) : PlaybackTimeline {
     override fun seekTo(position: Long) { player.seekTo(position) }
 }
 
-/** All VLC resources, including the descriptor, are owned by one current page. */
-internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelFileDescriptor? = null, private val loop: Boolean = true) : PlaybackTimeline {
-    private val lib = LibVLC(context.applicationContext, arrayListOf("--no-video-title-show"))
+/** Reuse the native engine across pages; individual players and descriptors are released on exit. */
+private object SharedVlcEngine{
+    @Volatile private var instance:LibVLC?=null
+    fun get(context:Context):LibVLC=instance?:synchronized(this){
+        instance?:LibVLC(context.applicationContext,arrayListOf("--no-video-title-show")).also{instance=it}
+    }
+}
+
+/** All per-media VLC resources, including the descriptor, are owned by one current page. */
+internal class VlcPlayback(private val context: Context, private val uri: Uri, secureDescriptor: ParcelFileDescriptor? = null, private val loop: Boolean = true) : PlaybackTimeline {
+    private val lib = SharedVlcEngine.get(context)
     private val player = MediaPlayer(lib)
     private var descriptor: ParcelFileDescriptor? = null
     private var released = false
@@ -41,33 +49,35 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
     private var resumeAt = 0L
     private var playbackRate = 1f
     private var displayMode = "原始比例"
-
+    private var softwareRetry=false
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    private val local=uri.scheme=="file"||uri.scheme=="content"||secureDescriptor!=null
     init {
-        try {
-            val media = if (secureDescriptor != null) {
-                descriptor = secureDescriptor
-                Media(lib, secureDescriptor.fileDescriptor)
-            } else if (uri.scheme == "content") {
-                val fd = requireNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
-                descriptor = fd
-                Media(lib, fd.fileDescriptor)
-            } else if (uri.scheme in setOf("http","https","rtsp","rtsps","rtmp","rtmps")) {
-                Media(lib,uri)
-            } else {
-                require(uri.scheme == "file")
-                Media(lib, requireNotNull(uri.path))
-            }
-            try {
-                media.setHWDecoderEnabled(false, false)
-                if(loop)media.addOption(":input-repeat=-1")
-                player.setMedia(media)
-            } finally {
-                media.release()
-            }
-        } catch (e: Throwable) {
-            release()
-            throw e
+        try{
+            descriptor=secureDescriptor?:if(uri.scheme=="content")requireNotNull(context.contentResolver.openFileDescriptor(uri,"r"))else null
+            configureMedia(hardware=true)
+        }catch(e:Throwable){release();throw e}
+    }
+
+    private fun configureMedia(hardware:Boolean){
+        val fd=descriptor
+        val media=when{
+            fd!=null->Media(lib,fd.fileDescriptor)
+            uri.scheme in setOf("http","https","rtsp","rtsps","rtmp","rtmps")->Media(lib,uri)
+            else->{require(uri.scheme=="file");Media(lib,requireNotNull(uri.path))}
         }
+        try{
+            // Prefer MediaCodec without forcing hardware on unsupported devices.
+            media.setHWDecoderEnabled(hardware,false)
+            // Keep local startup buffers short; do not use a local-file buffer for network streams.
+            if(local)media.addOption(":file-caching=200")
+            if(loop)media.addOption(":input-repeat=-1")
+            player.setMedia(media)
+        }finally{media.release()}
+    }
+
+    companion object{
+        fun prewarm(context:Context){SharedVlcEngine.get(context)}
     }
 
     override val duration: Long get() = if (released) 0L else player.length.coerceAtLeast(0L)
@@ -109,7 +119,20 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
                         onReady()
                     } else if (event.type == MediaPlayer.Event.Vout) onReady()
                 }
-                MediaPlayer.Event.EncounteredError -> { failed = true; onFailure() }
+                MediaPlayer.Event.EncounteredError -> {
+                    if(!softwareRetry){
+                        softwareRetry=true
+                        val position=maxOf(resumeAt,currentPosition)
+                        main.post{
+                            if(!released){
+                                try{
+                                    player.stop();configureMedia(hardware=false);resumeAt=position
+                                    if(attached&&wantedPlaying)player.play()
+                                }catch(_:Throwable){failed=true;onFailure()}
+                            }
+                        }
+                    }else{failed=true;onFailure()}
+                }
                 MediaPlayer.Event.EndReached -> if (!loop) onEnded() else if (wantedPlaying && !failed) {
                     // Most media loop using input-repeat. Restart if the demuxer reports EOF.
                     player.stop()
@@ -143,7 +166,6 @@ internal class VlcPlayback(context: Context, uri: Uri, secureDescriptor: ParcelF
         runCatching { player.stop() }
         if (attached) runCatching { player.detachViews() }
         runCatching { player.release() }
-        runCatching { lib.release() }
         runCatching { descriptor?.close() }
     }
 }

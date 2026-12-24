@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,20 +44,20 @@ val videoPermissions: Array<String> = when {
 val mediaPermissions:Array<String> = (videoPermissions.toList()+com.oflinetok.app.gallery.photoPermissions.toList()).distinct().toTypedArray()
 
 /** True when the app can see all videos, or (Android 14+) at least the ones the user picked. */
-fun hasVideoPermission(context: Context): Boolean = videoPermissions.any {
+fun hasVideoPermission(context: Context): Boolean = (Build.VERSION.SDK_INT>=30&&Environment.isExternalStorageManager()) || videoPermissions.any {
     ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
 }
 
 /** Android 14+: the user granted access to selected videos only. */
 fun hasPartialAccessOnly(context: Context): Boolean =
-    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && !Environment.isExternalStorageManager() &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VIDEO) !=
         PackageManager.PERMISSION_GRANTED &&
         ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) ==
         PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun PermissionScreen(onRequest: () -> Unit) {
+fun PermissionScreen(onRequest: () -> Unit,onAllFiles:()->Unit = {}) {
     val context = LocalContext.current
     Column(
         modifier = Modifier
@@ -75,12 +76,15 @@ fun PermissionScreen(onRequest: () -> Unit) {
         Text("小李视频", style = MaterialTheme.typography.headlineSmall)
         Spacer(Modifier.height(12.dp))
         Text(
-            "允许访问图片和视频，自动整理本地媒体。",
+            if(Build.VERSION.SDK_INT>=30)"授权所有文件后，将扫描手机和可访问存储卡中的图片、视频（包括相册未收录的文件夹）。"else"允许访问本地文件，自动整理图片和视频。",
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(32.dp))
-        Button(onClick = onRequest) { Text("允许访问图片和视频") }
+        if(Build.VERSION.SDK_INT>=30){
+            Button(onClick=onAllFiles){Text("授权所有文件")}
+            TextButton(onClick=onRequest){Text("仅访问系统相册")}
+        }else Button(onClick=onRequest){Text("允许访问本地文件")}
         Spacer(Modifier.height(8.dp))
         TextButton(onClick = {
             context.startActivity(
