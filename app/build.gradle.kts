@@ -23,8 +23,8 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "3.0-preview23"
+        versionCode = 40
+        versionName = "3.0-preview24"
         buildConfigField("String", "COVER_AES_KEY", buildStringLiteral(coverConfig("cover.aes.key")))
         buildConfigField("String", "COVER_AES_IV", buildStringLiteral(coverConfig("cover.aes.iv")))
         buildConfigField("String", "COVER_AES_SALT", buildStringLiteral(coverConfig("cover.aes.salt")))
@@ -96,6 +96,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.7.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.7.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.7.1")
+    implementation("androidx.media3:media3-exoplayer-rtsp:1.7.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.7.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
     implementation("androidx.media3:media3-ui:1.7.1")
     implementation("org.videolan.android:libvlc-all:3.7.0")
 

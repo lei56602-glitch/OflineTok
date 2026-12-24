@@ -33,7 +33,7 @@ internal object SourceCatalog{
         val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https")&&!u.host.isNullOrBlank()&&u.userInfo==null
     }.getOrDefault(false)
     fun playable(url:String):Boolean=runCatching{
-        val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https","rtsp","rtsps","rtmp","rtmps")&&!u.host.isNullOrBlank()&&u.userInfo==null
+        val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https","rtsp","rtsps","rtmp","rtmps","udp","rtp","srt")&&!u.host.isNullOrBlank()&&(u.userInfo==null||u.scheme in setOf("udp","rtp")&&u.userInfo.isNullOrEmpty())
     }.getOrDefault(false)
     private fun resolve(base:String,value:String):String{
         val v=value.trim()
@@ -147,6 +147,12 @@ internal object SourceCatalog{
                 runCatching{
                     require(allowed(api)){"接口地址无效"}
                     when(site.optJSONObject("ext")?.optString("format")?.lowercase()){
+                        "xpath","xpath-xml"->{
+                            val response=fetch(api,access=access);val ext=requireNotNull(site.optJSONObject("ext"))
+                            val items=XPathCatalog.read(response.url,response.text,ext.optString("rows"),ext.optString("title"),ext.optString("url"),ext.optString("cover")).map{it.copy(kind=inferred)}
+                            require(items.isNotEmpty()){"XPath 没有识别到可播放视频"}
+                            MediaSource(sid,title,api,inferred,items)
+                        }
                         "playlist","m3u","media_json"->{val response=fetch(api,access=access);parse(title,api,response.text,inferred,sid,response.url)}
                         else->loadCms(title,api,inferred,sid,categoryNames,access)
                     }
@@ -185,6 +191,8 @@ internal object SourceCatalog{
         val address=url.trim()
         val scheme=address.substringBefore(':').lowercase()
         val title=name.ifBlank{runCatching{Uri.parse(address).host}.getOrNull()?:"网络播放源"}
+        val library=LibraryLink.identify(address,access.protocol)
+        if(library!=null)return PreparedSource.from(LibraryCatalog.load(name,address,id,library,access))
         if(scheme in SourceImportRules.librarySchemes||scheme in SourceImportRules.pendingStreamSchemes){
             require(!Uri.parse(address).host.isNullOrBlank()&&Uri.parse(address).userInfo==null){"地址格式错误"}
             val k=if(scheme in SourceImportRules.librarySchemes)SourceKind.Library else SourceKind.Live
@@ -603,6 +611,10 @@ internal object SourceCatalog{
     }
     fun detail(source:MediaSource,item:SourceMedia,access:SourceAccess=SourceAccess()):SourceMedia{
         if(item.episodes.isNotEmpty())return item
+        if(access.protocol==LibraryProtocol.Xtream.name&&item.remoteId.startsWith("series:")){
+            val client=SourceHttp.client(access,followRedirects=false,metadata=true)
+            return XtreamCatalog.detail(item,access){url->SourceHttp.metadata(client,okhttp3.Request.Builder().url(url).build())}
+        }
         require(item.remoteId.isNotBlank()&&allowed(source.url)){"该接口没有提供可播放地址"}
         val old=Uri.parse(source.url)
         val builder=old.buildUpon().clearQuery()

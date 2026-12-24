@@ -211,7 +211,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     val replaceOrigin=d.original==null&&d.url.isNotBlank()
                     val next=snapshot.filterNot{it.id==id||it.id in importedIds||(replaceOrigin&&it.id !in hiddenSnapshot&&it.origin==d.url.trim())}+imported
                     imported.forEach{source->
-                        if(newAccess!=null||access.hasSecrets)accessStore.save(source.id,access)
+                        if(newAccess!=null||access.hasConfiguration)accessStore.save(source.id,access)
                     }
                     SourceCatalog.save(context,next)
                     (snapshot.map{it.id}.toSet()-next.map{it.id}.toSet()).forEach{accessStore.remove(it)}
@@ -484,11 +484,17 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         var name by remember(d){mutableStateOf(d.name)}
         var url by remember(d){mutableStateOf(d.url)}
         var advanced by remember(d){mutableStateOf(false)}
+        var protocol by remember(d){mutableStateOf("")}
+        var token by remember(d){mutableStateOf("")}
+        var allowLanHttp by remember(d){mutableStateOf(false)}
+        var username by remember(d){mutableStateOf("")}
+        var secret by remember(d){mutableStateOf("")}
         var authorization by remember(d){mutableStateOf("")}
         var cookie by remember(d){mutableStateOf("")}
         var key by remember(d){mutableStateOf("")}
         var iv by remember(d){mutableStateOf("")}
         var algorithm by remember(d){mutableStateOf("")}
+        var approvedAccess by remember(d){mutableStateOf<SourceAccess?>(null)}
         var accessLoaded by remember(d){mutableStateOf(d.original==null)}
         var prepared by remember(d){mutableStateOf<PreparedSource?>(null)}
         var checking by remember(d){mutableStateOf(false)}
@@ -500,13 +506,16 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             if(d.original!=null){
                 val saved=withContext(Dispatchers.IO){accessStore.get(d.original.id)}
                 authorization=saved.authorization;cookie=saved.cookie;key=saved.key;iv=saved.iv;algorithm=saved.algorithm
-                advanced=saved.hasSecrets;accessLoaded=true
+                protocol=saved.protocol;token=saved.token;username=saved.username;secret=saved.password;allowLanHttp=saved.allowLanHttp
+                advanced=saved.hasConfiguration;accessLoaded=true
             }
         }
-        val access=SourceAccess(SourceAccess.originOf(url.trim()),authorization.trim(),cookie.trim(),key=key.trim(),algorithm=algorithm.trim(),iv=iv.trim())
-        LaunchedEffect(d,url,name,access,accessLoaded,retry){
+        val rawAccess=SourceAccess(SourceAccess.originOf(url.trim()),authorization.trim(),cookie.trim(),key=key.trim(),algorithm=algorithm.trim(),iv=iv.trim(),protocol=protocol,token=token.trim(),username=username.trim(),password=secret,allowLanHttp=allowLanHttp)
+        val access=runCatching{rawAccess.configured(url.trim(),protocol)}.getOrDefault(rawAccess)
+        val requiresConnect=access.protocol.isNotBlank()&&access.hasSecrets&&access!=approvedAccess
+        LaunchedEffect(d,url,name,access,accessLoaded,retry,requiresConnect){
             prepared=null;probeError=null;showError=false;checking=false
-            if(!accessLoaded||renameOnly||d.file==null&&url.isBlank())return@LaunchedEffect
+            if(!accessLoaded||renameOnly||requiresConnect||d.file==null&&url.isBlank())return@LaunchedEffect
             delay(550)
             checking=true
             try{
@@ -535,7 +544,20 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 if(!renameOnly){
                     TextButton(onClick={advanced=!advanced},modifier=Modifier.align(Alignment.End)){Text(if(advanced)"收起授权参数"else"高级授权参数")}
                     if(advanced){
-                        Text("仅填写你有权访问的接口参数；认证请求头仅用于同源 HTTPS。",color=MediaMuted,style=MaterialTheme.typography.bodySmall)
+                        Text("仅填写你有权访问的接口参数；默认仅在同源 HTTPS 发送授权。",color=MediaMuted,style=MaterialTheme.typography.bodySmall)
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            item{SourcePill("自动协议",protocol.isBlank()){protocol="";prepared=null}}
+                            items(LibraryProtocol.entries){entry->SourcePill(entry.label,protocol==entry.name){protocol=entry.name;prepared=null}}
+                        }
+                        if(access.protocol.isNotBlank()&&access.protocol!=LibraryProtocol.XPath.name){
+                            Text("当前协议： "+access.protocol,color=MediaAccent,style=MaterialTheme.typography.labelMedium)
+                            if(SourceAccess.isLanHttp(access.endpoint)&&access.protocol!=LibraryProtocol.Xtream.name){
+                                Row(verticalAlignment=Alignment.CenterVertically){Checkbox(checked=allowLanHttp,onCheckedChange={allowLanHttp=it;prepared=null});Text("允许可信局域网 HTTP（凭证未加密传输）",color=MediaMuted,style=MaterialTheme.typography.bodySmall)}
+                            }
+                            OutlinedTextField(username,{username=it;prepared=null},label={Text("账号 / 域\\账号（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                            OutlinedTextField(secret,{secret=it;prepared=null},label={Text("服务密码")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+                            OutlinedTextField(token,{token=it;prepared=null},label={Text("媒体库 API 令牌")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+                        }
                         OutlinedTextField(authorization,{authorization=it;prepared=null},label={Text("Authorization（可选）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
                         OutlinedTextField(cookie,{cookie=it;prepared=null},label={Text("Cookie（可选）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
                         LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -546,8 +568,9 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                         OutlinedTextField(key,{key=it;prepared=null},label={Text("授权密钥（Base64 / hex:）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
                         OutlinedTextField(iv,{iv=it;prepared=null},label={Text("IV / Nonce（可选）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
                     }
+                    if(requiresConnect)Button(onClick={approvedAccess=access;retry++},modifier=Modifier.fillMaxWidth()){Text("连接并识别授权媒体库")}
                     if(checking)LinearProgressIndicator(Modifier.fillMaxWidth(),color=MediaAccent)
-                    Text(when{checking->"正在识别源类型…";probeError!=null->"识别失败";prepared!=null->"识别结果 · 确认后分流";else->"导入前自动识别"},color=MediaMuted,style=MaterialTheme.typography.labelLarge)
+                    Text(when{requiresConnect->"等待连接授权媒体库";checking->"正在识别源类型…";probeError!=null->"识别失败";prepared!=null->"识别结果 · 确认后分流";else->"导入前自动识别"},color=MediaMuted,style=MaterialTheme.typography.labelLarge)
                     SourceImportPreview(prepared?.rows.orEmpty())
                     probeError?.let{Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
                     if(probeError!=null)TextButton(onClick={retry++}){Text("重新识别")}
@@ -601,7 +624,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             Column(Modifier.fillMaxWidth().padding(horizontal=18.dp).navigationBarsPadding().padding(bottom=16.dp)){
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     Box(Modifier.width(100.dp).aspectRatio(2f/3f).clip(RoundedCornerShape(12.dp)).background(MediaBackground),contentAlignment=Alignment.Center){
-                        SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize())
+                        SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize(),sourceId=row.sourceId)
                     }
                     Column(Modifier.weight(1f)){
                         Text(row.item.title,color=Color.White,style=MaterialTheme.typography.titleLarge)
@@ -688,7 +711,7 @@ private fun SourceCard(row:NetworkItem,favorite:Boolean,onClick:()->Unit){
     }
     Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick=onClick)){
         Box(Modifier.fillMaxWidth().aspectRatio(if(live)16f/9f else .67f).background(Brush.linearGradient(listOf(Color(0xFF293945),MediaSurface))),contentAlignment=Alignment.Center){
-            SourceCover(item,row.fallbackCover,Modifier.fillMaxSize())
+            SourceCover(item,row.fallbackCover,Modifier.fillMaxSize(),sourceId=row.sourceId)
             if(live)Box(Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0xFFD43F4A),RoundedCornerShape(6.dp)).padding(horizontal=5.dp,vertical=2.dp)){Text("直播",color=Color.White,style=MaterialTheme.typography.labelSmall)}
             if(favorite)Icon(Icons.Filled.Star,null,tint=MediaAccent,modifier=Modifier.align(Alignment.TopEnd).padding(6.dp).size(19.dp))
             if(!live&&item.episodes.size>1)Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color.Black.copy(alpha=.65f),RoundedCornerShape(6.dp)).padding(5.dp)){Text(item.episodes.size.toString()+"集",color=Color.White,style=MaterialTheme.typography.labelSmall)}

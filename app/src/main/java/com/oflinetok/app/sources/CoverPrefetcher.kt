@@ -11,11 +11,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 internal object CoverPrefetcher {
-    fun request(context: Context, address: String): ImageRequest =
+    fun request(context: Context, address: String, sourceId:String=""): ImageRequest =
         ImageRequest.Builder(context)
             .data(address)
-            .memoryCacheKey(address)
+             .memoryCacheKey(if(sourceId.isBlank())address else "authorized-cover:"+sourceId+":"+address)
             .diskCacheKey(address)
+            .apply{if(sourceId.isNotBlank()){setParameter("source-access-id",sourceId);diskCachePolicy(coil.request.CachePolicy.DISABLED)}}
             .setParameter(RemoteCoverFetcher.REQUEST_PARAMETER, true)
             .size(420, 630)
             .precision(Precision.INEXACT)

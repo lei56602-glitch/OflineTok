@@ -175,6 +175,8 @@ internal class RemoteCoverFetcher(
     }
 
     private fun download(): Artwork {
+        val sourceId=options.parameters.value<String>("source-access-id").orEmpty()
+        val access=if(sourceId.isNotBlank())SourceAccessStore(options.context).get(sourceId)else SourceAccess()
         val initial = URL(address)
         var url = initial
         repeat(5) {
@@ -186,6 +188,7 @@ internal class RemoteCoverFetcher(
                 conn.readTimeout = 8000
                 conn.setRequestProperty("Accept", "image/webp,image/avif,image/*,*/*;q=0.8")
                 conn.setRequestProperty("User-Agent", "XiaoLiVideo/3.0")
+                access.headers(url.toString()).forEach{(k,v)->conn.setRequestProperty(k,v)}
                 val status = conn.responseCode
                 if (status in 300..399) {
                     val location = conn.getHeaderField("Location") ?: throw IOException("无效封面跳转")

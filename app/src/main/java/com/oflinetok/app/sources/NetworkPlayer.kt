@@ -44,6 +44,12 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.oflinetok.app.ui.*
@@ -118,7 +124,7 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
                         onInteraction={interaction++},onHoldControls={holdControls=it;interaction++})
                     }
                 }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                    SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize(),isPreview=true)
+                    SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize(),isPreview=true,sourceId=row.sourceId)
                 }
             }
         }
@@ -197,15 +203,22 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     onEnd:()->Unit,onRetryLine:()->Unit,onToggleLandscape:()->Unit,landscape:Boolean,
     controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit){
     val context=LocalContext.current
+    val access by produceState<SourceAccess?>(null,row.sourceId){value=withContext(Dispatchers.IO){SourceAccessStore(context).get(row.sourceId)}}
+    val sourceAccess=access
+    if(sourceAccess==null){Box(modifier,contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)};return}
+    val playUrl=remember(line.url,sourceAccess){runCatching{if(line.url.startsWith("xtream-item://"))XtreamCatalog.playback(line.url,sourceAccess)else line.url}.getOrNull()}
+    if(playUrl==null){Box(modifier,contentAlignment=Alignment.Center){Text("授权参数缺失，请返回编辑播放源",color=Color.White)};return}
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
     val playbackChoice=rememberNetworkPlaybackChoice(row.sourceId,"network:"+row.key+":"+episode.title)
     val profile=playbackChoice.profile
     val requestedMode=profile.decode
     var autoFallback by remember(line.url,profile.engine,requestedMode){mutableStateOf(false)}
-    val u=Uri.parse(line.url)
-    val autoCompat=u.scheme in setOf("rtsp","rtsps","rtmp","rtmps")||u.lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST
-    val compat=profile.usesVlc(autoCompat,autoFallback)
+    val u=Uri.parse(playUrl)
+    val smb=u.scheme=="smb"
+    val needsScopedEngine=smb||line.url.startsWith("xtream-item://")||sourceAccess.headers(playUrl).isNotEmpty()
+    val autoCompat=u.scheme in setOf("rtsp","rtsps","rtmp","rtmps","udp","rtp","srt")||u.lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST
+    val compat=if(needsScopedEngine)false else if(u.scheme in setOf("rtmp","rtmps","udp","rtp","srt"))true else profile.usesVlc(autoCompat,autoFallback)
     var playing by remember(line.url){mutableStateOf(true)}
     var failed by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
     var ready by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
@@ -223,16 +236,19 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     var restartAt by remember(line.url){mutableLongStateOf(position)}
     val resume=if(live)0L else maxOf(restartAt,position).coerceAtLeast(0)
     val endCallback by rememberUpdatedState(onEnd)
-    val exo=remember(line.url,compat,requestedMode,profile.engine,profile.render){if(!compat)ExoPlayer.Builder(context,networkRenderers(context,requestedMode)).build().apply{
-        val u=Uri.parse(line.url)
+    val exo=remember(playUrl,sourceAccess,compat,requestedMode,profile.engine,profile.render){if(!compat){
+        val client=SourceHttp.client(sourceAccess,followRedirects=!line.url.startsWith("xtream-item://"))
+        val dataFactory:DataSource.Factory=if(smb)DataSource.Factory{SmbMediaDataSource(sourceAccess)}else DefaultDataSource.Factory(context,OkHttpDataSource.Factory(client))
+        ExoPlayer.Builder(context,networkRenderers(context,requestedMode)).setMediaSourceFactory(DefaultMediaSourceFactory(dataFactory)).build().apply{
+        val u=Uri.parse(playUrl)
         val item=MediaItem.Builder().setUri(u)
         val path=u.path.orEmpty().lowercase()
         if(path.endsWith(".m3u8"))item.setMimeType(MimeTypes.APPLICATION_M3U8)
         if(path.endsWith(".mpd"))item.setMimeType(MimeTypes.APPLICATION_MPD)
         setMediaItem(item.build(),resume);prepare();playWhenReady=playing
-    }else null}
-    val vlc=remember(line.url,compat,requestedMode,profile.engine,profile.render){if(compat)runCatching{
-        VlcPlayback(context,Uri.parse(line.url),loop=false,decodeMode=if(requestedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
+    }}else null}
+    val vlc=remember(playUrl,compat,requestedMode,profile.engine,profile.render){if(compat)runCatching{
+        VlcPlayback(context,Uri.parse(playUrl),loop=false,decodeMode=if(requestedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
             .apply{resumeFrom(resume)}
     }.getOrNull()else null}
     val timeline=remember(exo,vlc){vlc?:exo?.let{ExoTimeline(it)}}
@@ -247,7 +263,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
                 if(state==Player.STATE_ENDED&&!live){history.edit().remove(resumeKey).apply();endCallback()}
             }
             override fun onPlayerError(error:PlaybackException){
-                if(profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
+                if(!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
             }
         }
         exo?.addListener(listener)
@@ -258,7 +274,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
             exo?.removeListener(listener);exo?.release();vlc?.release()
         }
     }
-    AutoDecodeWatchdog(exo,profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat&&playing&&ready,line.url){rememberPosition();autoFallback=true}
+    AutoDecodeWatchdog(exo,!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat&&playing&&ready,line.url){rememberPosition();autoFallback=true}
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){playing=false}
     LaunchedEffect(playing,exo,vlc){exo?.playWhenReady=playing;vlc?.setPlaying(playing)}
     LaunchedEffect(speed,aspect,exo,vlc){if(!live){exo?.setPlaybackSpeed(speed);vlc?.setPlaybackRate(speed)};vlc?.setDisplayMode(aspect)}

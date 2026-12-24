@@ -15,12 +15,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.oflinetok.app.ui.MediaMuted
 
 /** Prefer the supplied artwork, then the matching EPG logo, then a stable placeholder. */
 @Composable
-internal fun SourceCover(item:SourceMedia,fallbackCover:String="",modifier:Modifier=Modifier,isPreview:Boolean=false){
+internal fun SourceCover(item:SourceMedia,fallbackCover:String="",modifier:Modifier=Modifier,isPreview:Boolean=false,sourceId:String=""){
     val context=LocalContext.current
+    val auth by produceState<SourceAccess?>(if(sourceId.isBlank())SourceAccess()else null,sourceId){value=if(sourceId.isBlank())SourceAccess()else withContext(Dispatchers.IO){SourceAccessStore(context).get(sourceId)}}
     val live=item.kind==SourceKind.Live
     val candidates=remember(item.cover,fallbackCover){
         listOf(item.cover,fallbackCover).map{SourceArtwork.resolve("",it)}.filter{it.isNotBlank()}.distinct()
@@ -35,8 +38,9 @@ internal fun SourceCover(item:SourceMedia,fallbackCover:String="",modifier:Modif
                 if(live)Text(item.title,color=MediaMuted,style=MaterialTheme.typography.labelSmall,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
-        if(address!=null)key(address){
-            val request=remember(context,address){CoverPrefetcher.request(context,address)}
+        if(address!=null&&auth!=null)key(address,sourceId){
+            val scoped=auth?.headers(address).orEmpty().isNotEmpty()
+            val request=remember(context,address,scoped,sourceId){CoverPrefetcher.request(context,address,if(scoped)sourceId else "")}
             AsyncImage(model=request,contentDescription=item.title,
                 modifier=Modifier.fillMaxSize().then(if(live&&!isPreview)Modifier.padding(horizontal=10.dp,vertical=8.dp) else Modifier),
                 contentScale=if(live||isPreview)ContentScale.Fit else ContentScale.Crop,

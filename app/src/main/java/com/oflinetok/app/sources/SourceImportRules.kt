@@ -14,7 +14,7 @@ internal class PreparedSource(val rows:List<SourceImportInfo>,val complete:()->L
 }
 internal object SourceImportRules{
     val librarySchemes=setOf("smb","nfs","webdav","webdavs","dlna","upnp","plex","jellyfin","emby")
-    val pendingStreamSchemes=setOf("udp","rtp","srt","webrtc","rist")
+    val pendingStreamSchemes=setOf("webrtc","rist")
     fun categoryKind(name:String):SourceKind = when{
         name.contains("短剧")||name.contains("shortdrama",true)||name.contains("short drama",true)->SourceKind.Drama
         name.contains("短视频")||name.contains("shortvideo",true)||name.contains("short video",true)->SourceKind.Video
@@ -38,7 +38,7 @@ internal object SourceImportRules{
             (s.startsWith("https://",true)||s.startsWith("http://",true)||s.startsWith("/")||s.startsWith("./"))
         if(type in setOf(-1,0,1)&&supported(api))return api
         val ext=site.optJSONObject("ext")
-        if(ext!=null&&ext.optString("format").lowercase() in setOf("cms","cms_json","cms_xml","playlist","m3u","media_json")){
+        if(ext!=null&&ext.optString("format").lowercase() in setOf("cms","cms_json","cms_xml","playlist","m3u","media_json","xpath","xpath-xml")){
             return ext.optString("api").ifBlank{ext.optString("url")}.trim().takeIf(::supported)
         }
         // HTTP data-only API may be probed as CMS; executable names and csp identifiers never qualify.
