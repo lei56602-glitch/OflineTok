@@ -66,7 +66,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class SourceDraft(val original:MediaSource?=null,val name:String="",val url:String="",val kind:SourceKind?=null,val file:Uri?=null,val fileFormat:SourceFormat.Type=SourceFormat.Type.UNKNOWN)
+private data class SourceDraft(val original:MediaSource?=null,val name:String="",val url:String="",val kind:SourceKind?=null,val file:Uri?=null,val fileFormat:SourceFormat.Type=SourceFormat.Type.UNKNOWN,val connectEngine:Boolean=false)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -202,23 +202,41 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         busy=true;draft=null
         val snapshot=sources
         val hiddenSnapshot=hiddenIds
+        val privateSnapshot=revealHidden
         scope.launch{
             val result=withContext(Dispatchers.IO){
                 runCatching{
                     val existing=d.original
                     val id=existing?.id?:java.util.UUID.randomUUID().toString()
                     val access=newAccess?:existing?.let{accessStore.get(it.id)}?:SourceAccess()
-                    val imported=when{
+                    val detected=when{
                         prepared!=null->prepared.complete()
                         existing!=null&&existing.url.isBlank()&&d.url.isBlank()->listOf(existing.copy(name=d.name.ifBlank{existing.name}))
                         else->SourceCatalog.loadSources(d.name,d.url.trim(),d.kind,id,access)
                     }
-                    require(imported.isNotEmpty()){"没有可以保存的播放源"}
+                    require(detected.isNotEmpty()){"没有可以保存的播放源"}
+                    val mapped=detected.any{it.bridgeTarget!=null}
+                    if(mapped)require(existing==null){"请从播放源管理导入批量兼容映射"}
+                    val bridge=if(mapped)SourceBridgeMerge.connect(snapshot,detected,hiddenSnapshot,privateSnapshot)else null
+                    val imported=when{
+                        bridge!=null->bridge.connected
+                        d.connectEngine->{
+                            val old=requireNotNull(existing)
+                            val feed=detected.singleOrNull()?:error("请提供一个站源的目录接口，批量接口使用兼容映射")
+                            require(feed.state==SourceImportState.Ready&&feed.items.any{SourceBrowsePolicy.itemAvailable(it)}){"兼容接口没有返回可用媒体目录"}
+                            require(feed.url.startsWith("https://",true)){"兼容接口需要 HTTPS"}
+                            listOf(feed.copy(id=old.id,name=d.name.ifBlank{old.name},origin=old.origin,stationKey=old.stationKey,engine=SourceEngine.Bridge))
+                        }
+                        else->detected.map{feed->if(existing!=null&&feed.id==existing.id)feed.copy(origin=feed.origin.ifBlank{existing.origin},stationKey=feed.stationKey.ifBlank{existing.stationKey},engine=if(feed.engine==SourceEngine.Unknown)existing.engine else feed.engine)else feed}
+                    }
                     val importedIds=imported.map{it.id}.toSet()
-                    val replaceOrigin=d.original==null&&d.url.isNotBlank()
-                    val next=snapshot.filterNot{it.id==id||it.id in importedIds||(replaceOrigin&&it.id !in hiddenSnapshot&&it.origin==d.url.trim())}+imported
+                    val replaceOrigin=d.original==null&&d.url.isNotBlank()&&!mapped
+                    val next=bridge?.sources?:snapshot.filterNot{it.id==id||it.id in importedIds||(replaceOrigin&&it.id !in hiddenSnapshot&&it.origin==d.url.trim())}+imported
                     imported.forEach{source->
-                        if(newAccess!=null||access.hasConfiguration)accessStore.save(source.id,access)
+                        if(mapped||d.connectEngine){
+                            // Never retransmit credentials from the original configuration to a new provider.
+                            if(access.hasConfiguration&&access.matches(source.url))accessStore.save(source.id,access)else accessStore.remove(source.id)
+                        }else if(newAccess!=null||access.hasConfiguration)accessStore.save(source.id,access)
                     }
                     SourceCatalog.save(context,next)
                     (snapshot.map{it.id}.toSet()-next.map{it.id}.toSet()).forEach{accessStore.remove(it)}
@@ -565,14 +583,14 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         var probeError by remember(d){mutableStateOf<String?>(null)}
         var showError by remember(d){mutableStateOf(false)}
         var retry by remember(d){mutableIntStateOf(0)}
-        val renameOnly=d.original!=null&&d.original.url.isBlank()&&d.file==null
+        val renameOnly=d.original!=null&&d.original.url.isBlank()&&d.file==null&&!d.connectEngine
         LaunchedEffect(d){
-            if(d.original!=null){
+            if(d.original!=null&&!d.connectEngine){
                 val saved=withContext(Dispatchers.IO){accessStore.get(d.original.id)}
                 authorization=saved.authorization;cookie=saved.cookie;key=saved.key;iv=saved.iv;algorithm=saved.algorithm
                 protocol=saved.protocol;token=saved.token;username=saved.username;secret=saved.password;allowLanHttp=saved.allowLanHttp
                 advanced=saved.hasConfiguration;accessLoaded=true
-            }
+            }else accessLoaded=true
         }
         val rawAccess=SourceAccess(SourceAccess.originOf(url.trim()),authorization.trim(),cookie.trim(),key=key.trim(),algorithm=algorithm.trim(),iv=iv.trim(),protocol=protocol,token=token.trim(),username=username.trim(),password=secret,allowLanHttp=allowLanHttp)
         val access=runCatching{rawAccess.configured(url.trim(),protocol)}.getOrDefault(rawAccess)
@@ -580,13 +598,14 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         LaunchedEffect(d,url,name,access,accessLoaded,retry,requiresConnect){
             prepared=null;probeError=null;showError=false;checking=false
             if(!accessLoaded||renameOnly||requiresConnect||d.file==null&&url.isBlank())return@LaunchedEffect
+            if(d.connectEngine&&!url.trim().startsWith("https://",true)){probeError="兼容接口必须使用 HTTPS";return@LaunchedEffect}
             delay(550)
             checking=true
             try{
                 val result=withContext(Dispatchers.IO){
                     val id=d.original?.id?:java.util.UUID.randomUUID().toString()
                     if(d.file!=null)SourceCatalog.prepareFile(context,d.file,name,d.fileFormat,d.kind,id,access)
-                    else SourceCatalog.prepareNetwork(name,url.trim(),d.kind,id,access)
+                    else SourceCatalog.prepareNetwork(name,url.trim(),d.kind?.takeUnless{d.connectEngine&&it==SourceKind.Plugin},id,access)
                 }
                 prepared=result
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
@@ -596,13 +615,14 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }
         ModalBottomSheet(onDismissRequest={draft=null},sheetState=sheet,containerColor=MediaSurface){
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=18.dp).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                Text(if(d.original!=null)"编辑播放源"else"导入播放源",style=MaterialTheme.typography.titleLarge,color=Color.White)
+                Text(if(d.connectEngine)"连接可信兼容引擎"else if(d.original!=null)"编辑播放源"else"导入播放源",style=MaterialTheme.typography.titleLarge,color=Color.White)
+                if(d.connectEngine)Text("输入已授权的 HTTPS 媒体目录接口（CMS、媒体 JSON 或播放列表）。不会下载运行原站点的 JAR 或脚本。",color=MediaMuted,style=MaterialTheme.typography.bodySmall)
                 if(!renameOnly)OutlinedTextField(
                     value=if(d.file!=null)d.name else url,
                     onValueChange={url=it;prepared=null;probeError=null},
                     readOnly=d.file!=null,singleLine=true,label={Text(if(d.file!=null)"已选择文件"else"粘贴播放源地址")},
                     placeholder={Text("https://…")},modifier=Modifier.fillMaxWidth(),
-                    trailingIcon={IconButton(onClick={picker.launch(arrayOf("*/*"))}){Icon(Icons.Filled.FolderOpen,"选择播放源文件",tint=Color(0xFFFFCA55))}},
+                    trailingIcon={if(!d.connectEngine)IconButton(onClick={picker.launch(arrayOf("*/*"))}){Icon(Icons.Filled.FolderOpen,"选择播放源文件",tint=Color(0xFFFFCA55))}},
                     isError=probeError!=null)
                 OutlinedTextField(name,{name=it;prepared=null},label={Text("名称（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
                 if(!renameOnly){
@@ -643,7 +663,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     if(probeError!=null)showError=true
                     else if(renameOnly||prepared!=null)submit(d.copy(name=name.trim(),url=url.trim()),prepared,access)
                 },modifier=Modifier.fillMaxWidth().height(52.dp)){
-                    Text(if(d.original!=null)"保存"else"确认导入")
+                    Text(if(d.connectEngine)"验证并连接"else if(d.original!=null)"保存"else"确认导入")
                 }
             }
         }
@@ -659,17 +679,19 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 SourceImportEntry(Modifier.fillMaxWidth(),busy,{manage=false;draft=SourceDraft()},{manage=false;picker.launch(arrayOf("*/*"))})
             }
-            if(revealHidden)Text("新导入的源默认公开，可在公开影院管理中移入私人影院。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
+            if(revealHidden)Text("新导入的源默认公开；兼容映射只连接当前影院已有站源。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
+            if(visibleSources.any{it.state==SourceImportState.Unsupported||it.state==SourceImportState.Failed})Text("待连接站源可在更多中连接授权目录；批量映射文件通过上方导入。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
                 items(visibleSources,key={it.id}){s->
                     val hidden=s.id in hiddenIds
                     var actions by remember(s.id){mutableStateOf(false)}
                     ListItem(headlineContent={Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when(s.state){SourceImportState.Unsupported->"待适配";SourceImportState.Failed->"接口不可用";SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.state!=SourceImportState.Ready&&s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
+                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when(s.state){SourceImportState.Unsupported->if(s.engine.needsProvider)"待连接 · "+s.engine.label else "待适配";SourceImportState.Failed->"接口不可用";SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.state!=SourceImportState.Ready&&s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
                         leadingContent={Icon(if(hidden)Icons.Filled.Lock else Icons.Filled.Dns,null,tint=MediaAccent)},
                         trailingContent={Box{
                             IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}
                             DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
+                                if(s.state!=SourceImportState.Ready)DropdownMenuItem(text={Text("连接可信兼容引擎")},leadingIcon={Icon(Icons.Filled.Link,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,"",s.kind,connectEngine=true)})
                                 if(s.url.isNotBlank())DropdownMenuItem(text={Text("更新播放源")},leadingIcon={Icon(Icons.Filled.Refresh,null)},onClick={actions=false;manage=false;submit(SourceDraft(s,s.name,s.url,s.kind))})
                                 DropdownMenuItem(text={Text("编辑播放源")},leadingIcon={Icon(Icons.Filled.Edit,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,s.url,s.kind)})
                                 DropdownMenuItem(text={Text(if(hidden)"移回公开影院"else"移入私人影院")},leadingIcon={Icon(if(hidden)Icons.Filled.LockOpen else Icons.Filled.Lock,null)},onClick={actions=false;markHidden(s,!hidden)})

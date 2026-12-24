@@ -23,7 +23,7 @@ internal object SourcePluginManifest {
         }
     }
     data class Adapter(val key:String,val name:String,val format:Format,val endpoint:String,
-        val kind:String,val categories:List<String>)
+        val kind:String,val categories:List<String>,val target:SourceBridgeTarget?=null)
     data class Result(val adapters:List<Adapter>,val unsupported:Int,val total:Int)
 
     private fun address(base:String,value:String):String?=runCatching{
@@ -33,7 +33,7 @@ internal object SourcePluginManifest {
         // The new plugin contract is HTTPS-only. Existing media import retains its old policy.
         require(uri.scheme.equals("https",true)&&!uri.host.isNullOrBlank()&&uri.userInfo==null)
         val path=uri.path.orEmpty().lowercase(Locale.ROOT)
-        require(listOf(".js",".mjs",".cjs",".jar",".dex",".apk",".so",".wasm",".html",".htm").none{path.endsWith(it)})
+        require(!SourceFormat.byName(path).executable&&!path.endsWith(".html")&&!path.endsWith(".htm"))
         uri.toASCIIString()
     }.getOrNull()
 
@@ -41,7 +41,8 @@ internal object SourcePluginManifest {
         val array=root.optJSONArray("plugins")?:return null
         val schema=root.optString("schema")
         // Unknown plugin ecosystems remain metadata only; format names are not guessed.
-        if(schema!="xiaoli.source-adapter.v1")return Result(emptyList(),array.length(),array.length())
+        val bridge=schema=="xiaoli.source-bridge.v1"
+        if(!bridge&&schema!="xiaoli.source-adapter.v1")return Result(emptyList(),array.length(),array.length())
         val accepted=mutableListOf<Adapter>()
         var unsupported=0
         val seen=hashSetOf<String>()
@@ -51,11 +52,12 @@ internal object SourcePluginManifest {
             val format=Format.parse(item.optString("format"))
             val endpoint=address(base,item.optString("api").ifBlank{item.optString("url")})
             val key=item.optString("id").trim().ifBlank{"adapter-${index+1}"}
-            if(format==null||endpoint==null||!seen.add(key)){unsupported++;continue}
+            val target=if(bridge)SourceBridgeTarget.from(root.optString("origin"),item.optString("siteKey"),item.optString("siteName"))else null
+            if(format==null||endpoint==null||bridge&&target==null||!seen.add(key)){unsupported++;continue}
             val categories=item.optJSONArray("categories")?.let{a->
                 (0 until a.length().coerceAtMost(200)).map{a.optString(it).trim()}.filter{it.isNotBlank()}.distinct()
             }.orEmpty()
-            accepted.add(Adapter(key,item.optString("name").ifBlank{key},format,endpoint,item.optString("kind"),categories))
+            accepted.add(Adapter(key,item.optString("name").ifBlank{key},format,endpoint,item.optString("kind"),categories,target))
         }
         return Result(accepted,unsupported+(array.length()-100).coerceAtLeast(0),array.length())
     }

@@ -24,7 +24,7 @@ internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
     val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="",val metadata:SourceMetadata=SourceMetadata())
-internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="")
+internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="",val stationKey:String="",val engine:SourceEngine=SourceEngine.Unknown,val bridgeTarget:SourceBridgeTarget?=null)
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
     private const val MAX_EPG_BYTES=32*1024*1024
@@ -86,7 +86,7 @@ internal object SourceCatalog{
     private fun pluginSource(name:String,id:String,entries:List<Pair<String,SourceFormat.Type>>):MediaSource{
         val items=entries.mapIndexed{i,(title,type)->SourceMedia(i.toString(),title,category=type.label,
             description="已识别 "+type.label+"；尚无兼容运行时，仅保存插件名称和格式。",kind=SourceKind.Plugin,episodes=emptyList())}
-        return MediaSource(id,name.ifBlank{"插件配置"},"",SourceKind.Plugin,items,state=SourceImportState.Unsupported,notice="需要专用插件运行时")
+        return MediaSource(id,name.ifBlank{"插件配置"},"",SourceKind.Plugin,items,state=SourceImportState.Unsupported,notice="需要可信兼容引擎",engine=entries.firstOrNull()?.let{SourceEngine.file(it.second)}?:SourceEngine.OtherPlugin)
     }
     fun metadataFile(name:String,format:SourceFormat.Type,id:String):MediaSource=
         pluginSource(name,id,listOf(name.ifBlank{"外部插件"} to format))
@@ -104,6 +104,8 @@ internal object SourceCatalog{
         val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
         val pluginManifest=root?.takeUnless{it.has("sites")||it.has("lives")}?.let{SourcePluginManifest.inspect(it,base)}
         if(pluginManifest!=null){
+            val bridge=root?.optString("schema")=="xiaoli.source-bridge.v1"
+            if(bridge)require(pluginManifest.unsupported==0&&pluginManifest.adapters.isNotEmpty()){"兼容映射存在无效接口或站源身份"}
             if(pluginManifest.adapters.isEmpty()){
                 val entries=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
                 require(entries.isNotEmpty()){"未知插件协议，未找到可识别的声明式接口或插件格式"}
@@ -122,9 +124,9 @@ internal object SourceCatalog{
                             parse(adapter.name,adapter.endpoint,response.text,inferred,sid,response.url)
                         }
                     }
-                }.getOrElse{pending(adapter.name,sid,inferred,"声明式接口没有返回可用目录，可更新重试。",SourceImportState.Failed,adapter.endpoint,url)}
+                }.getOrElse{pending(adapter.name,sid,inferred,"声明式接口没有返回可用目录，可更新重试。",SourceImportState.Failed,adapter.endpoint,url)}.let{feed->if(adapter.target!=null)feed.copy(engine=SourceEngine.Bridge,bridgeTarget=adapter.target)else feed}
             }
-            val metadata=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
+            val metadata=if(bridge)emptyList()else root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
             val result=imported+(if(metadata.isNotEmpty())listOf(pluginSource(name,id+":plugins",metadata))else emptyList())
             require(result.isNotEmpty()){ "插件声明已识别，但媒体接口没有返回可用数据。" }
             return result
@@ -138,10 +140,12 @@ internal object SourceCatalog{
             val title=site.optString("name").ifBlank{site.optString("key").ifBlank{"站点 ${i+1}"}}
             val sid=id+":site:"+i
             val inferred=SourceImportRules.siteKind(site)
+            val engine=SourceEngine.site(site)
+            val stationKey=site.optString("key").trim().take(256)
             val endpoint=SourceImportRules.siteEndpoint(site)
             val categoryNames=site.optJSONArray("categories")?.let{a->(0 until a.length()).map{a.optString(it)}.filter{it.isNotBlank()}}.orEmpty()
             if(endpoint==null){
-                result.add(pending(title,sid,inferred,"需要专用插件运行时；已保留站点，请勿将其当作可播放资源。",origin=url))
+                result.add(pending(title,sid,inferred,"${engine.label}：需要可信兼容运行端；可在管理中连接授权媒体接口。",origin=url).copy(stationKey=stationKey,engine=engine))
             }else{
                 val api=resolve(base,endpoint)
                 runCatching{
@@ -156,8 +160,8 @@ internal object SourceCatalog{
                         "playlist","m3u","media_json"->{val response=fetch(api,access=access);parse(title,api,response.text,inferred,sid,response.url)}
                         else->loadCms(title,api,inferred,sid,categoryNames,access)
                     }
-                }.onSuccess{result.add(it.copy(origin=url))}.onFailure{
-                    result.add(pending(title,sid,inferred,"接口未返回兼容的媒体目录，可更新重试。",SourceImportState.Failed,api,url))
+                }.onSuccess{result.add(it.copy(origin=url,stationKey=stationKey,engine=engine))}.onFailure{
+                    result.add(pending(title,sid,inferred,"接口未返回兼容的媒体目录，可更新重试。",SourceImportState.Failed,api,url).copy(stationKey=stationKey,engine=engine))
                 }
             }
         }
@@ -179,7 +183,7 @@ internal object SourceCatalog{
                 }
                 val withGuide=imported.copy(epg=imported.epg.ifBlank{SourceArtwork.resolve(base,guide)})
                 applyLogoTemplate(withGuide,base,logo)
-            }.onSuccess{result.add(it.copy(origin=url))}.onFailure{result.add(pending(title,sid,SourceKind.Live,"直播列表无法读取，可更新重试。",SourceImportState.Failed,address,url))}
+            }.onSuccess{result.add(it.copy(origin=url,engine=SourceEngine.Playlist))}.onFailure{result.add(pending(title,sid,SourceKind.Live,"直播列表无法读取，可更新重试。",SourceImportState.Failed,address,url).copy(engine=SourceEngine.Playlist))}
         }
         require(result.isNotEmpty()){"配置没有有效的站点或直播列表"}
         return result
@@ -223,6 +227,7 @@ internal object SourceCatalog{
         }
         if(root?.has("plugins")==true||SourceFormat.byContent(text).executable){
             val manifest=root?.let{SourcePluginManifest.inspect(it,base)}
+            if(root?.optString("schema")=="xiaoli.source-bridge.v1")require(manifest!=null&&manifest.unsupported==0&&manifest.adapters.isNotEmpty()){"兼容映射存在无效接口或站源身份"}
             if(manifest!=null&&manifest.adapters.isNotEmpty()){
                 val preview=manifest.adapters.map{a->SourceImportInfo(SourceKind.parse(a.kind)?:classify(a.name,SourceKind.Video),SourceImportState.Unverified)}
                 return PreparedSource(preview){importSources(name,url,text,kind,id,base,access)}
@@ -631,7 +636,7 @@ internal object SourceCatalog{
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
-        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("items",JSONArray().apply{
+        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("stationKey",s.stationKey).put("engine",s.engine.name).put("items",JSONArray().apply{
             s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("metadata",i.metadata.json()).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
@@ -649,7 +654,7 @@ internal object SourceCatalog{
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
                 },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"),SourceMetadata.parse(i.optJSONObject("metadata")))
-            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"))
+            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"),s.optString("stationKey"),SourceEngine.parse(s.optString("engine")))
         }
     }.getOrDefault(emptyList())
 }

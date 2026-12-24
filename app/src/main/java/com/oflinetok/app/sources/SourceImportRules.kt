@@ -22,11 +22,14 @@ internal object SourceImportRules{
     }
     fun siteKind(site:JSONObject):SourceKind{
         val declared=SourceKind.parse(site.optString("kind"))
-        if(declared in listOf(SourceKind.Film,SourceKind.Video,SourceKind.Drama,SourceKind.Library))return requireNotNull(declared)
+        if(declared!=null)return declared
+        val api=site.optString("api").lowercase()
+        if(api in setOf("csp_config","csp_panmarket"))return SourceKind.Plugin
         val text=(site.optString("name")+" "+site.optString("key")).lowercase()
         return when{
             text.contains("短剧")||text.contains("shortdrama")||text.contains("short drama")->SourceKind.Drama
             text.contains("短视频")||text.contains("shortvideo")||text.contains("short video")->SourceKind.Video
+            text.contains("直播")||text.contains("iptv")->SourceKind.Live
             text.contains("媒体库")||text.contains("jellyfin")||text.contains("webdav")||text.contains("emby")||text.contains("plex")->SourceKind.Library
             else->SourceKind.Film
         }
