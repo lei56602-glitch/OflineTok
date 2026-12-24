@@ -12,8 +12,8 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 32
-        versionName = "3.0-preview16"
+        versionCode = 33
+        versionName = "3.0-preview17"
 
         // ONNX Runtime ships native code per CPU type; phones only need the ARM ones.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -85,6 +85,7 @@ dependencies {
 
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-video:2.7.0")
+    implementation("io.coil-kt:coil-svg:2.7.0")
 
     // On-device CLIP model for tag suggestions and smart search.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")

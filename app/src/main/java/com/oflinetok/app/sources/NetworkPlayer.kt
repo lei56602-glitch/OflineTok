@@ -48,7 +48,7 @@ import com.oflinetok.app.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal data class NetworkItem(val sourceId:String,val item:SourceMedia,val epg:String=""){
+internal data class NetworkItem(val sourceId:String,val item:SourceMedia,val epg:String="",val fallbackCover:String=""){
     val key get()=sourceId+":"+item.id
 }
 internal data class NetworkPlayRequest(val items:List<NetworkItem>,val start:Int=0,val episodes:Boolean=false)
@@ -116,8 +116,7 @@ internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite
                         onInteraction={interaction++},onHoldControls={holdControls=it;interaction++})
                     }
                 }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-                    if(row.item.cover.isNotBlank())coil.compose.AsyncImage(row.item.cover,null,Modifier.fillMaxSize(),contentScale=androidx.compose.ui.layout.ContentScale.Fit)
-                    else Icon(Icons.Filled.PlayCircle,null,tint=MediaMuted,modifier=Modifier.size(52.dp))
+                    SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize(),isPreview=true)
                 }
             }
         }

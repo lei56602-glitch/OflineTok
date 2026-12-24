@@ -27,6 +27,7 @@ internal data class SourceMedia(val id:String,val title:String,val cover:String=
 internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList())
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
+    private const val MAX_EPG_BYTES=32*1024*1024
     private const val MAX_ITEMS=30000
     fun allowed(url:String):Boolean=runCatching{
         val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https")&&!u.host.isNullOrBlank()&&u.userInfo==null
@@ -40,14 +41,21 @@ internal object SourceCatalog{
         val result=if(playable(v))v else runCatching{URL(URL(base),v).toString()}.getOrDefault("")
         return result.takeIf(::playable).orEmpty()
     }
-    private fun read(input:InputStream):String=input.use{src->
-        val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(64*1024)
-        while(true){val n=src.read(buffer);if(n<0)break;require(out.size()+n<=MAX_BYTES){"播放源文件过大"};out.write(buffer,0,n)}
-        out.toString("UTF-8").removePrefix("\uFEFF")
+    private fun read(input:InputStream,maxBytes:Int=MAX_BYTES):String=input.use{raw->
+        val buffered=raw.buffered(64*1024)
+        buffered.mark(2)
+        val gzip=buffered.read()==0x1f&&buffered.read()==0x8b
+        buffered.reset()
+        val src=if(gzip)java.util.zip.GZIPInputStream(buffered)else buffered
+        src.use{
+            val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(64*1024)
+            while(true){val n=it.read(buffer);if(n<0)break;require(out.size()+n<=maxBytes){"播放源或节目单文件过大"};out.write(buffer,0,n)}
+            out.toString("UTF-8").removePrefix("\uFEFF")
+        }
     }
     fun readFile(context:Context,uri:Uri)=read(requireNotNull(context.contentResolver.openInputStream(uri)))
     private data class Response(val url:String,val text:String,val type:String)
-    private fun fetch(initial:String):Response{
+    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES):Response{
         require(allowed(initial)){"请输入有效的 HTTP 或 HTTPS 地址"}
         var address=initial
         repeat(5){
@@ -66,7 +74,7 @@ internal object SourceCatalog{
                     val type=conn.contentType.orEmpty()
                     if(type.startsWith("video/")||type.startsWith("audio/")&&!type.contains("mpegurl"))
                         return Response(address,"",type)
-                    return Response(address,read(conn.inputStream),type)
+                    return Response(address,read(conn.inputStream,maxBytes),type)
                 }
             }finally{conn.disconnect()}
         }
@@ -155,7 +163,14 @@ internal object SourceCatalog{
                 val imported=if(!allowed(address)||direct(address))directSource(title,address,kind?:SourceKind.Live,sid)
                     else {val response=fetch(address);if(response.type.startsWith("video/"))directSource(title,response.url,kind?:SourceKind.Live,sid)
                         else parse(title,address,response.text,kind?:SourceKind.Live,sid,response.url)}
-                imported
+                val guide=first(live,"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg").ifBlank{
+                    first(requireNotNull(root),"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg")
+                }
+                val logo=first(live,"logo","logoUrl","logo_url","tvg-logo").ifBlank{
+                    first(requireNotNull(root),"logo","logoUrl","logo_url","tvg-logo")
+                }
+                val withGuide=imported.copy(epg=imported.epg.ifBlank{SourceArtwork.resolve(base,guide)})
+                applyLogoTemplate(withGuide,base,logo)
             }.onSuccess{result.add(it)}.onFailure{errors.add(title+"："+(it.localizedMessage?:"直播源不可用"))}
         }
         val metadata=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
@@ -275,9 +290,13 @@ internal object SourceCatalog{
         require(!clean.startsWith("function ")&&!clean.startsWith("const ")&&!clean.startsWith("import ")&&!clean.startsWith("export ")){"该文件是脚本，不是声明式播放源。"}
         val items:List<SourceMedia>
         var epg=""
+        var logoTemplate=""
         if(clean.startsWith("{")||clean.startsWith("[")){
             val parsed=JSONTokener(clean).nextValue()
-            if(parsed is JSONObject)epg=resolve(base,parsed.optString("epg"))
+            if(parsed is JSONObject){
+                epg=SourceArtwork.resolve(base,first(parsed,"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg","tvg-url"))
+                logoTemplate=first(parsed,"logoTemplate","logo_template","logo","logoUrl","logo_url")
+            }
             val array=when(parsed){
                 is JSONArray->parsed
                 is JSONObject->parsed.optJSONArray("items")?:parsed.optJSONArray("list")?:parsed.optJSONArray("videos")
@@ -297,14 +316,21 @@ internal object SourceCatalog{
             val fields=clean.lineSequence().mapNotNull{line->val eq=line.indexOf('=');if(eq>0)line.substring(0,eq).trim().lowercase() to line.substring(eq+1).trim() else null}.toMap()
             items=fields.entries.filter{it.key.matches(Regex("file[0-9]+"))}.sortedBy{it.key.removePrefix("file").toIntOrNull()?:0}.mapNotNull{(key,value)->
                 val u=resolve(base,value);val number=key.removePrefix("file")
-                if(u.isBlank())null else SourceMedia(number,fields["title"+number]?:Uri.parse(u).lastPathSegment?:"视频",kind=forced?:SourceKind.Video,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u)))))
+                if(u.isBlank())null else SourceMedia(number,fields["title"+number]?:Uri.parse(u).lastPathSegment?:"视频",
+                    cover=SourceArtwork.resolve(base,fields["logo"+number]?:fields["image"+number]?:fields["cover"+number].orEmpty()),
+                    kind=forced?:SourceKind.Video,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u)))))
             }
         }else if(clean.contains("<playlist",true)&&clean.contains("<trackList",true)){
             val parser=android.util.Xml.newPullParser();parser.setInput(java.io.StringReader(clean))
-            val rows=mutableListOf<SourceMedia>();var title="";var address="";var event=parser.eventType
+            val rows=mutableListOf<SourceMedia>();var title="";var address="";var cover="";var event=parser.eventType
             while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT){
-                if(event==org.xmlpull.v1.XmlPullParser.START_TAG)when(parser.name){"track"->{title="";address=""};"title"->title=parser.nextText();"location"->address=resolve(base,parser.nextText())}
-                if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="track"&&address.isNotBlank())rows.add(SourceMedia(rows.size.toString(),title.ifBlank{"视频"},kind=forced?:SourceKind.Video,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",address))))))
+                if(event==org.xmlpull.v1.XmlPullParser.START_TAG)when(parser.name){
+                    "track"->{title="";address="";cover=""}
+                    "title"->title=parser.nextText()
+                    "location"->address=resolve(base,parser.nextText())
+                    "image"->cover=SourceArtwork.resolve(base,parser.nextText())
+                }
+                if(event==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.name=="track"&&address.isNotBlank())rows.add(SourceMedia(rows.size.toString(),title.ifBlank{"视频"},cover=cover,kind=forced?:SourceKind.Video,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",address))))))
                 event=parser.next()
             }
             items=rows
@@ -315,14 +341,19 @@ internal object SourceCatalog{
                 val live=clean.contains("#EXT-X-TARGETDURATION")&&!clean.contains("#EXT-X-ENDLIST")&&!clean.contains("#EXT-X-PLAYLIST-TYPE:VOD")
                 return directSource(name,base,forced?:if(live)SourceKind.Live else SourceKind.Video,id).copy(url=url)
             }
-            epg=resolve(base,attribute(clean.lineSequence().first(),"x-tvg-url").ifBlank{attribute(clean.lineSequence().first(),"url-tvg")})
+            val header=clean.lineSequence().first()
+            epg=SourceArtwork.resolve(base,attribute(header,"x-tvg-url").ifBlank{attribute(header,"url-tvg")}.ifBlank{attribute(header,"tvg-url")})
+            logoTemplate=attribute(header,"logo-template").ifBlank{attribute(header,"tvg-logo")}
             var title="";var cover="";var category="";var channel="";var typed=false
             val rows=mutableListOf<SourceMedia>()
             for(line in clean.lineSequence()){
                 val l=line.trim()
                 if(l.startsWith("#EXTINF",true)){
-                    title=l.substringAfterLast(',').trim();cover=resolve(base,attribute(l,"tvg-logo"));category=attribute(l,"group-title");channel=attribute(l,"tvg-id")
-                    typed=channel.isNotBlank()||attribute(l,"tvg-name").isNotBlank()
+                    val tvgName=attribute(l,"tvg-name")
+                    title=SourceArtwork.extInfTitle(l).ifBlank{tvgName}
+                    cover=SourceArtwork.coverFromM3u(base,l);category=attribute(l,"group-title");channel=attribute(l,"tvg-id")
+                    if(cover.contains('{'))cover=SourceArtwork.template(base,cover,title,channel)
+                    typed=channel.isNotBlank()||tvgName.isNotBlank()
                 }else if(l.isNotBlank()&&!l.startsWith("#")){
                     val u=resolve(base,l)
                     if(u.isNotBlank()){
@@ -336,7 +367,10 @@ internal object SourceCatalog{
             }
             // Combine channels with the same name/group as alternative lines.
             items=rows.groupBy{if(it.kind==SourceKind.Live)it.kind.name+"|"+it.category+"|"+it.title else it.id}.values.map{group->
-                val first=group.first();first.copy(episodes=listOf(first.episodes.first().copy(lines=group.flatMap{it.episodes.first().lines}.distinctBy{it.url}.mapIndexed{i,l->l.copy(name="线路 ${i+1}")})))
+                val first=group.first()
+                first.copy(cover=group.firstOrNull{it.cover.isNotBlank()}?.cover.orEmpty(),
+                    channelId=group.firstOrNull{it.channelId.isNotBlank()}?.channelId.orEmpty(),
+                    episodes=listOf(first.episodes.first().copy(lines=group.flatMap{it.episodes.first().lines}.distinctBy{it.url}.mapIndexed{i,l->l.copy(name="线路 ${i+1}")})))
             }
         }else{
             var category=""
@@ -356,14 +390,27 @@ internal object SourceCatalog{
             items=rows
         }
         require(items.isNotEmpty()){"没有识别到可用视频。请检查源格式，或手动指定类型。"}
-        return MediaSource(id,name.ifBlank{if(url.isBlank())"本地播放源"else Uri.parse(url).host?:"网络播放源"},url,forced,items,epg)
+        return applyLogoTemplate(MediaSource(id,name.ifBlank{if(url.isBlank())"本地播放源"else Uri.parse(url).host?:"网络播放源"},url,forced,items,epg),base,logoTemplate)
     }
-    private fun attribute(s:String,key:String)=Regex("""(?:^|\s)${Regex.escape(key)}="([^"]*)"""",RegexOption.IGNORE_CASE).find(s)?.groupValues?.get(1).orEmpty()
+    private fun applyLogoTemplate(source:MediaSource,base:String,template:String):MediaSource{
+        if(template.isBlank())return source
+        // A single declared logo can describe a single channel. For a list require an explicit
+        // channel placeholder so unrelated channels are never assigned the same guessed image.
+        if(source.items.size>1&&!template.contains('{'))return source
+        return source.copy(items=source.items.map{item->
+            if(item.kind==SourceKind.Live&&item.cover.isBlank())item.copy(
+                cover=SourceArtwork.template(base,template,item.title,item.channelId)
+            )else item
+        })
+    }
+    private fun attribute(s:String,key:String)=SourceArtwork.attribute(s,key)
     private fun first(o:JSONObject,vararg keys:String):String=keys.firstNotNullOfOrNull{k->o.optString(k).takeIf{it.isNotBlank()&&it!="null"}}.orEmpty()
     private fun jsonItem(o:JSONObject,i:Int,base:String,forced:SourceKind?,fallback:SourceKind):SourceMedia?{
         val title=first(o,"title","name","vod_name","channel","label").ifBlank{"视频 ${i+1}"}
         val group=first(o,"category","group","group_title","type_name")
-        val cover=resolve(base,first(o,"cover","poster","logo","image","vod_pic","pic"))
+        val channel=first(o,"tvg-id","tvg_id","channelId","channel_id","epg_id","epgId")
+        val rawCover=SourceArtwork.jsonCover(base,o)
+        val cover=if(rawCover.contains('{'))SourceArtwork.template(base,rawCover,title,channel)else rawCover
         val explicit=SourceKind.parse(first(o,"kind","type","mediaType"))
         val k=forced?:explicit?:classify(group+" "+title,if(o.has("vod_name"))SourceKind.Film else fallback)
         val episodes=mutableListOf<SourceEpisode>()
@@ -403,11 +450,80 @@ internal object SourceCatalog{
         }
         val remote=first(o,"vod_id")
         if(episodes.isEmpty()&&remote.isBlank())return null
-        return SourceMedia(remote.ifBlank{i.toString()},title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,first(o,"tvg-id","tvg_id","channelId"))
+        return SourceMedia(remote.ifBlank{i.toString()},title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,channel)
     }
+    private data class EpgLogoIndex(val ids:Map<String,String>,val names:Map<String,String>){
+        fun match(id:String,title:String):String=ids[id.trim().lowercase(java.util.Locale.ROOT)]
+            ?:names[SourceArtwork.normalizedName(title)].orEmpty()
+    }
+    private data class CachedLogos(val expires:Long,val index:EpgLogoIndex)
+    private val epgLogos=LinkedHashMap<String,CachedLogos>(8,0.75f,true)
+    private fun readEpgLogoIndex(url:String):EpgLogoIndex{
+        val response=fetch(url,MAX_EPG_BYTES)
+        val parser=android.util.Xml.newPullParser()
+        parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,false)
+        // Do not load external DTDs or external XML entities.
+        runCatching{parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_DOCDECL,false)}
+        parser.setInput(java.io.StringReader(response.text))
+        val ids=linkedMapOf<String,String>()
+        val names=linkedMapOf<String,String>()
+        val ambiguous=hashSetOf<String>()
+        var event=parser.eventType
+        while(event!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT&&ids.size<MAX_ITEMS){
+            if(event==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="programme")break
+            if(event==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.name=="channel"){
+                val id=parser.getAttributeValue(null,"id").orEmpty().trim().lowercase(java.util.Locale.ROOT)
+                val depth=parser.depth
+                val labels=mutableListOf<String>()
+                var icon=""
+                var e=parser.next()
+                while(e!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT&&!(e==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.depth==depth)){
+                    if(e==org.xmlpull.v1.XmlPullParser.START_TAG&&parser.depth==depth+1){
+                        when(parser.name){
+                            "display-name"->labels.add(parser.nextText())
+                            "icon"->if(icon.isBlank())icon=SourceArtwork.resolve(response.url,parser.getAttributeValue(null,"src").orEmpty())
+                        }
+                    }
+                    e=parser.next()
+                }
+                if(icon.isNotBlank()){
+                    if(id.isNotBlank())ids.putIfAbsent(id,icon)
+                    for(label in labels){
+                        val key=SourceArtwork.normalizedName(label)
+                        if(key.isBlank()||key in ambiguous)continue
+                        val previous=names[key]
+                        if(previous!=null&&previous!=icon){names.remove(key);ambiguous.add(key)}
+                        else names[key]=icon
+                    }
+                }
+            }
+            event=parser.next()
+        }
+        return EpgLogoIndex(ids,names)
+    }
+    /** One cached XMLTV read per declared EPG; no opening or probing of individual streams. */
+    fun liveLogoFallbacks(source:MediaSource):Map<String,String>{
+        val url=source.epg
+        if(!allowed(url)||url.contains('{')||source.items.none{it.kind==SourceKind.Live})return emptyMap()
+        val now=System.currentTimeMillis()
+        val cached=synchronized(epgLogos){epgLogos[url]?.takeIf{it.expires>now}?.index}
+        val index=cached?:run{
+            val result=runCatching{readEpgLogoIndex(url)}
+            val logos=result.getOrDefault(EpgLogoIndex(emptyMap(),emptyMap()))
+            synchronized(epgLogos){
+                epgLogos[url]=CachedLogos(now+(if(result.isSuccess)6*60*60*1000L else 2*60*1000L),logos)
+                while(epgLogos.size>8)epgLogos.remove(epgLogos.keys.first())
+            }
+            logos
+        }
+        return source.items.mapNotNull{item->
+            if(item.kind!=SourceKind.Live)null else index.match(item.channelId,item.title).takeIf{it.isNotBlank()}?.let{item.id to it}
+        }.toMap()
+    }
+
     fun programmeGuide(url:String,channelId:String,title:String):List<String>{
         if(!allowed(url))return emptyList()
-        val xml=fetch(url).text
+        val xml=fetch(url,MAX_EPG_BYTES).text
         val parser=android.util.Xml.newPullParser()
         parser.setFeature(org.xmlpull.v1.XmlPullParser.FEATURE_PROCESS_NAMESPACES,false)
         parser.setInput(java.io.StringReader(xml))

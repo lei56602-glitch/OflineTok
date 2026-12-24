@@ -47,8 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.oflinetok.app.ui.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,6 +78,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     var filters by remember{mutableStateOf(false)}
     var searchOpen by remember{mutableStateOf(false)}
     var remoteRows by remember{mutableStateOf<Map<String,MediaSource>>(emptyMap())}
+    var liveCoverFallbacks by remember{mutableStateOf<Map<String,Map<String,String>>>(emptyMap())}
     var pageBusy by remember{mutableStateOf(false)}
     var pageError by remember{mutableStateOf<String?>(null)}
     val viewerCallback by rememberUpdatedState(onViewerOpen)
@@ -138,8 +137,19 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     val kinds=remember(sources){SourceKind.entries.filter{k->sources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
     val currentKind=mode?.takeIf{it in kinds}?:kinds.firstOrNull()
     val activeSources=remember(sources,currentKind,sourceFilter){sources.filter{s->(sourceFilter==null||sourceFilter==s.id)&&(s.kind==currentKind||s.items.any{it.kind==currentKind})}}
-    val categoryItems=remember(activeSources,remoteRows,currentKind){
-        activeSources.flatMap{s->(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}.map{NetworkItem(s.id,it,s.epg)}}
+    LaunchedEffect(activeSources,currentKind,remoteRows){
+        if(currentKind==SourceKind.Live){
+            for(source in activeSources){
+                val current=remoteRows[source.id]?:source
+                val logos=withContext(Dispatchers.IO){SourceCatalog.liveLogoFallbacks(current)}
+                if(liveCoverFallbacks[source.id]!=logos)liveCoverFallbacks=liveCoverFallbacks+(source.id to logos)
+            }
+        }
+    }
+    val categoryItems=remember(activeSources,remoteRows,currentKind,liveCoverFallbacks){
+        activeSources.flatMap{s->(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}.map{
+            NetworkItem(s.id,it,s.epg,liveCoverFallbacks[s.id]?.get(it.id).orEmpty())
+        }}
     }
     val groups=remember(activeSources,remoteRows,currentKind){
         activeSources.flatMap{s->s.categoryNames+s.categories.keys+(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}.map{it.category}}.filter{it.isNotBlank()}.distinct()
@@ -265,7 +275,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             else key(currentKind,group,search,sourceFilter){
                 val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt("grid:"+currentKind?.name,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
                 DisposableEffect(state,currentKind){onDispose{prefs.edit().putInt("grid:"+currentKind?.name,state.firstVisibleItemIndex).apply()}}
-                LazyVerticalGrid(columns=GridCells.Fixed(if(currentKind==SourceKind.Plugin||currentKind==SourceKind.Web)2 else 3),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
+                LazyVerticalGrid(columns=GridCells.Adaptive(if(currentKind==SourceKind.Live)112.dp else if(currentKind==SourceKind.Plugin||currentKind==SourceKind.Web)145.dp else 104.dp),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     items(shown,key={it.key}){item->SourceCard(item,item.key in favorites){open(item)}}
                     if(hasNext||pageError!=null)item(span={GridItemSpan(maxLineSpan)}){
@@ -334,7 +344,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             Column(Modifier.fillMaxWidth().padding(horizontal=18.dp).navigationBarsPadding().padding(bottom=16.dp)){
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     Box(Modifier.width(100.dp).aspectRatio(2f/3f).clip(RoundedCornerShape(12.dp)).background(MediaBackground),contentAlignment=Alignment.Center){
-                        if(row.item.cover.isNotBlank())AsyncImage(row.item.cover,null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)else Icon(Icons.Filled.Movie,null,tint=MediaMuted)
+                        SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize())
                     }
                     Column(Modifier.weight(1f)){
                         Text(row.item.title,color=Color.White,style=MaterialTheme.typography.titleLarge)
@@ -386,11 +396,8 @@ private fun SourceCard(row:NetworkItem,favorite:Boolean,onClick:()->Unit){
         return
     }
     Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick=onClick)){
-        Box(Modifier.fillMaxWidth().aspectRatio(if(live)1.6f else .67f).background(Brush.linearGradient(listOf(Color(0xFF293945),MediaSurface))),contentAlignment=Alignment.Center){
-            if(item.cover.isNotBlank())AsyncImage(
-                model=ImageRequest.Builder(context).data(item.cover).size(320,480).crossfade(150).build(),contentDescription=item.title,
-                modifier=Modifier.fillMaxSize(),contentScale=if(live)ContentScale.Fit else ContentScale.Crop)
-            else Icon(if(live)Icons.Filled.LiveTv else Icons.Filled.Movie,null,tint=MediaMuted,modifier=Modifier.size(34.dp))
+        Box(Modifier.fillMaxWidth().aspectRatio(if(live)16f/9f else .67f).background(Brush.linearGradient(listOf(Color(0xFF293945),MediaSurface))),contentAlignment=Alignment.Center){
+            SourceCover(item,row.fallbackCover,Modifier.fillMaxSize())
             if(live)Box(Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0xFFD43F4A),RoundedCornerShape(6.dp)).padding(horizontal=5.dp,vertical=2.dp)){Text("直播",color=Color.White,style=MaterialTheme.typography.labelSmall)}
             if(favorite)Icon(Icons.Filled.Star,null,tint=MediaAccent,modifier=Modifier.align(Alignment.TopEnd).padding(6.dp).size(19.dp))
             if(!live&&item.episodes.size>1)Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color.Black.copy(alpha=.65f),RoundedCornerShape(6.dp)).padding(5.dp)){Text(item.episodes.size.toString()+"集",color=Color.White,style=MaterialTheme.typography.labelSmall)}
