@@ -27,7 +27,18 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.animation.core.*
+import androidx.compose.ui.graphics.graphicsLayer
+import com.oflinetok.app.vault.VaultStore
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,14 +68,14 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 private data class LibraryTab(val title: String, val icon: ImageVector, val tint: Color)
 
 private val libraryTabs = listOf(
+    LibraryTab("喜欢", Icons.Filled.Favorite, TokPink),
     LibraryTab("收藏", Icons.Filled.Star, TokGold),
-    LibraryTab("已点赞", Icons.Filled.Favorite, TokPink),
-    LibraryTab("全部", Icons.Filled.Apps, Color.White),
-    LibraryTab("隐藏", Icons.Filled.VisibilityOff, Color.White),
+    LibraryTab("观看记录", Icons.Filled.Visibility, MediaAccent),
+    LibraryTab("全部视频", Icons.Filled.Apps, Color.White),
 )
+private const val WATCH_TAB = 2
 
-private const val HIDDEN_TAB = 3
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     vm: AppViewModel,
@@ -81,24 +92,41 @@ fun LibraryScreen(
     var tapCount by remember { mutableIntStateOf(0) }
     var lastTap by remember { mutableStateOf(0L) }
     val uiPrefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
+    val vault=remember{VaultStore(context)}
+    var vaultConfigured by remember{mutableStateOf(vault.configured)}
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME){vaultConfigured=vault.configured}
+    var introVisible by remember{mutableStateOf(!vaultConfigured&&!uiPrefs.getBoolean("vault_intro_v20_seen",false))}
+    var guideTitle by remember{mutableStateOf(!vaultConfigured&&!uiPrefs.getBoolean("vault_intro_v20_seen",false))}
+    val titleRotation=if(guideTitle&&!vaultConfigured){
+        val transition=rememberInfiniteTransition(label="vaultGuide")
+        val angle by transition.animateFloat(initialValue=-3f,targetValue=3f,animationSpec=infiniteRepeatable(tween(480,easing=FastOutSlowInEasing),RepeatMode.Reverse),label="titleShake")
+        angle
+    }else 0f
     var hideScanCard by remember { mutableStateOf(uiPrefs.getBoolean("hideScanCard", false)) }
     var showHelp by remember { mutableStateOf(false) }
     val videos by vm.visibleVideos.collectAsStateWithLifecycle()
     val meta by vm.meta.collectAsStateWithLifecycle()
     val allTags by vm.allTags.collectAsStateWithLifecycle()
+    val watchRevision by vm.watchRevision.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showBackup by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showHidden by remember { mutableStateOf(false) }
+    var watchedOnly by rememberSaveable { mutableStateOf(true) }
     val updates: UpdateViewModel = viewModel()
     val restore = rememberRestoreLauncher(vm)
 
     val favorites = videos.filter { meta[it.id]?.favorite == true }
     val liked = videos.filter { meta[it.id]?.liked == true }
-    val shown = when (tab) {
-        0 -> favorites
-        1 -> liked
+    val watched=remember(videos,watchRevision){videos.filter{vm.recentlyPlayed(it)>0L}.sortedByDescending{vm.recentlyPlayed(it)}}
+    val unwatched=remember(videos,watchRevision){videos.filter{vm.recentlyPlayed(it)==0L}}
+    val safeTab=tab.coerceIn(libraryTabs.indices)
+    val shown = when (safeTab) {
+        0 -> liked
+        1 -> favorites
+        WATCH_TAB -> if(watchedOnly)watched else unwatched
         else -> videos
     }
 
@@ -120,11 +148,11 @@ fun LibraryScreen(
             Text(
                 "小李视频",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                modifier = Modifier.align(Alignment.Center).clickable {
+                modifier = Modifier.align(Alignment.Center).graphicsLayer{rotationZ=titleRotation}.clickable {
                     val now = SystemClock.elapsedRealtime()
                     tapCount = if (now - lastTap <= 1600L) tapCount + 1 else 1
                     lastTap = now
-                    if (tapCount >= 5) { tapCount = 0; onOpenVault() }
+                    if (tapCount >= 3) { tapCount = 0; introVisible=false;guideTitle=false;uiPrefs.edit().putBoolean("vault_intro_v20_seen",true).apply();onOpenVault() }
                 },
             )
             Box(Modifier.align(Alignment.CenterEnd)) {
@@ -141,7 +169,7 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.SpaceEvenly,
         ) {
             Stat(videos.size, "视频")
-            Stat(liked.size, "点赞")
+            Stat(liked.size, "喜欢")
             Stat(favorites.size, "收藏")
             Stat(allTags.size, "标签")
         }
@@ -200,42 +228,62 @@ fun LibraryScreen(
         }
 
         TabRow(
-            selectedTabIndex = tab,
+            selectedTabIndex = safeTab,
             containerColor = MediaBackground,
             indicator = { positions ->
                 TabRowDefaults.SecondaryIndicator(
-                    Modifier.tabIndicatorOffset(positions[tab]),
+                    Modifier.tabIndicatorOffset(positions[safeTab]),
                     color = MediaAccent,
                 )
             },
         ) {
             libraryTabs.forEachIndexed { i, t ->
                 Tab(
-                    selected = tab == i,
+                    selected = safeTab == i,
                     onClick = { tab = i },
-                    icon = { Icon(t.icon, t.title, tint = if (tab == i) t.tint else Color.Gray) },
+                    icon = { Icon(t.icon, t.title, tint = if (safeTab == i) t.tint else Color.Gray) },
+                    text = { Text(t.title,style=MaterialTheme.typography.labelSmall,maxLines=1) },
                 )
             }
         }
 
-        if (tab == HIDDEN_TAB) {
-            HiddenSection(vm)
-        } else if (shown.isEmpty()) {
-            when (tab) {
-                0 -> EmptyMessage("暂无收藏", "点击视频上的星标即可收藏。")
-                1 -> EmptyMessage("暂无点赞", "点击视频上的爱心即可点赞。")
+        if(safeTab==WATCH_TAB){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(selected=watchedOnly,onClick={watchedOnly=true},label={Text("已看  "+watched.size)})
+                FilterChip(selected=!watchedOnly,onClick={watchedOnly=false},label={Text("未看  "+unwatched.size)})
+            }
+        }
+        if (shown.isEmpty()) {
+            when (safeTab) {
+                0 -> EmptyMessage("暂无喜欢", "点击视频上的爱心即可喜欢。")
+                1 -> EmptyMessage("暂无收藏", "点击视频上的星标即可收藏。")
+                WATCH_TAB -> EmptyMessage(if(watchedOnly)"暂无观看记录"else"暂无未看视频","本地视频播放后自动更新。")
                 else -> EmptyMessage("未找到视频", "相册视频会自动显示在这里。")
             }
         } else {
             VideoGrid(
                 videos = shown,
                 meta = meta,
-                onOpen = { index -> vm.openFeed(libraryTabs[tab].title, shown, index) },
+                onOpen = { index -> vm.openFeed(libraryTabs[safeTab].title, shown, index) },
                 modifier = Modifier.padding(top = 2.dp),
             )
         }
     }
 
+    if(introVisible&&!vaultConfigured){
+        AlertDialog(onDismissRequest={introVisible=false;uiPrefs.edit().putBoolean("vault_intro_v20_seen",true).apply()},
+            title={Text("隐私空间")},
+            text={Text("连续点击顶部「小李视频」三次，即可进入隐私空间并设置密码。私人影院将使用同一套验证方式。")},
+            confirmButton={TextButton(onClick={introVisible=false;uiPrefs.edit().putBoolean("vault_intro_v20_seen",true).apply()}){Text("知道了")}})
+    }
+    if(showHidden){
+        ModalBottomSheet(onDismissRequest={showHidden=false},containerColor=MediaSurface){
+            Column(Modifier.fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*0.78f).dp)){
+                Text("隐藏与重复视频",style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(horizontal=20.dp,vertical=8.dp))
+                HiddenSection(vm)
+            }
+        }
+    }
     if (showBackup) {
         BackupDialog(vm = vm, onRestore = restore, onDismiss = { showBackup = false })
     }
@@ -247,6 +295,7 @@ fun LibraryScreen(
                 showHelp = true
             },
             onDismiss = { showAbout = false },
+            onHiddenVideos = {showAbout=false;showHidden=true},
         )
     }
     if (showHelp) {

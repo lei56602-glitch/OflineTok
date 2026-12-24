@@ -11,6 +11,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -126,10 +130,10 @@ import kotlin.math.roundToInt
 
 private val overlayText = TextStyle(
     color = Color.White,
-    shadow = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 6f),
+    shadow = Shadow(Color.Black.copy(alpha = 0.95f), Offset(0f, 1f), 5f),
 )
 
-/** The endless, shuffled Home feed: all videos ("推荐") or the saved tag/folder filter. */
+/** The uncluttered home feed shows all public local videos. */
 @Composable
 fun HomeFeed(
     vm: AppViewModel, active: Boolean, controlsVisible: Boolean, landscape: Boolean,
@@ -137,60 +141,18 @@ fun HomeFeed(
 ) {
     val loaded by vm.loaded.collectAsStateWithLifecycle()
     val videos by vm.videos.collectAsStateWithLifecycle()
-    val visibleVideos by vm.visibleVideos.collectAsStateWithLifecycle()
-    val meta by vm.meta.collectAsStateWithLifecycle()
-    val filter by vm.feedFilter.collectAsStateWithLifecycle()
     val filterActive by vm.filterActive.collectAsStateWithLifecycle()
-    val allTags by vm.allTags.collectAsStateWithLifecycle()
-    val allFolders by vm.allFolders.collectAsStateWithLifecycle()
-    val allAiTags by vm.allAiTags.collectAsStateWithLifecycle()
-    val homeAiTags by vm.aiTags.collectAsStateWithLifecycle()
-    var picking by remember { mutableStateOf(false) }
-
-    val topBar: @Composable BoxScope.() -> Unit = {
-        HomeTabs(
-            filter = filter,
-            filterActive = filterActive,
-            onForYou = { if (filterActive) vm.setFilterActive(false) else vm.reshuffle() },
-            onFilterTab = {
-                // First tap switches to the saved filter; tapping it again (or with none saved) edits it.
-                if (filterActive || filter.isEmpty) picking = true else vm.setFilterActive(true)
-            },
-            modifier = Modifier.align(Alignment.Center),
-        )
-        IconButton(onClick = vm::reshuffle, modifier = Modifier.align(Alignment.CenterEnd)) {
-            Icon(Icons.Filled.Shuffle, "随机播放", tint = Color.White)
-        }
-    }
-
+    LaunchedEffect(filterActive){if(filterActive)vm.setFilterActive(false)}
     when {
         !loaded -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-        videos.isEmpty() -> EmptyMessage(
-            "未找到视频",
-            "拍摄或下载视频后返回，系统会自动识别。",
-        )
-        vm.mainFeed.isEmpty() -> Box(Modifier.fillMaxSize()) {
-            // The filter matches nothing (e.g. its tags were removed), or every video is hidden.
-            EmptyMessage(
-                "暂无可播放视频",
-                if (filterActive) "没有符合 ${filter.label()} 的视频，点击上方修改筛选。"
-                else "所有视频已隐藏，请在我的 → 隐藏中查看。",
-            )
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .height(52.dp)
-                    .padding(horizontal = 4.dp),
-                content = topBar,
-            )
-        }
+        videos.isEmpty() -> EmptyMessage("未找到视频","拍摄或下载视频后返回，系统会自动识别。")
+        vm.mainFeed.isEmpty() -> EmptyMessage("暂无可播放视频","可在我的 → 关于与更新 → 隐藏与重复视频中恢复显示。")
         else -> key(vm.feedVersion) {
             VideoFeed(
                 vm = vm,
                 items = vm.mainFeed,
                 initialPage = vm.mainFeedPage.coerceAtMost(vm.mainFeed.lastIndex),
-                active = active && !picking,
+                active = active,
                 controlsVisible = controlsVisible, landscape = landscape,
                 onToggleControls = onToggleControls, onToggleLandscape = onToggleLandscape,
                 onPageSettled = { page, count ->
@@ -198,80 +160,10 @@ fun HomeFeed(
                     vm.mainFeed.getOrNull(page)?.let(vm::rememberHomeVideo)
                     vm.extendMainFeed(page, count)
                 },
-                topBar = topBar,
+                onRandom=vm::reshuffle,
+                topBar = {},
             )
         }
-    }
-
-    if (picking) {
-        FeedFilterSheet(
-            current = filter,
-            allTags = allTags,
-            allAiTags = allAiTags,
-            allFolders = allFolders,
-            videos = visibleVideos,
-            meta = meta,
-            aiTags = homeAiTags,
-            onApply = {
-                vm.applyFeedFilter(it)
-                picking = false
-            },
-            onDismiss = { picking = false },
-        )
-    }
-}
-
-/** TikTok-style "For You | #cats" switch at the top of Home. */
-@Composable
-private fun HomeTabs(
-    filter: FeedFilter,
-    filterActive: Boolean,
-    onForYou: () -> Unit,
-    onFilterTab: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier.padding(horizontal = 56.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        HomeTab("推荐", selected = !filterActive, onClick = onForYou)
-        Text("|", style = overlayText.copy(color = Color.White.copy(alpha = 0.4f), fontSize = 16.sp))
-        HomeTab(filter.label(), selected = filterActive, onClick = onFilterTab, dropdown = true)
-    }
-}
-
-@Composable
-private fun HomeTab(label: String, selected: Boolean, onClick: () -> Unit, dropdown: Boolean = false) {
-    Column(
-        Modifier
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        val color = if (selected) Color.White else Color.White.copy(alpha = 0.6f)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                label,
-                style = overlayText.copy(
-                    color = color,
-                    fontSize = 17.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 140.dp),
-            )
-            if (dropdown) {
-                Icon(Icons.Filled.ArrowDropDown, "选择筛选条件", tint = color, modifier = Modifier.size(20.dp))
-            }
-        }
-        Spacer(Modifier.height(3.dp))
-        Box(
-            Modifier
-                .size(width = 24.dp, height = 2.dp)
-                .background(if (selected) Color.White else Color.Transparent),
-        )
     }
 }
 
@@ -332,6 +224,7 @@ private fun VideoFeed(
     onToggleLandscape: () -> Unit,
     onInteraction: () -> Unit = {},
     onHoldControls: (Boolean) -> Unit = {},
+    onRandom: (() -> Unit)? = null,
     topBar: @Composable BoxScope.() -> Unit,
 ) {
     val context = LocalContext.current
@@ -565,14 +458,27 @@ private fun VideoFeed(
         compatible?.setPlaying(playing && !compatFailed)
     }
 
-    LaunchedEffect(current?.id, active, resumed, useCompat, compatible) {
-        if (current != null && active && resumed) {
-            vm.markPlayed(current)
+    LaunchedEffect(current?.id, active, resumed, useCompat, compatible, userPaused, tagEditorFor,generation) {
+        if (current != null && active && resumed && !userPaused && tagEditorFor==null) {
             val timeline = if (useCompat) compatible else exoTimeline
+            var previous:Long?=null
+            var watched=false
+            var lastSaved=android.os.SystemClock.elapsedRealtime()
             while (timeline != null) {
-                delay(2000)
-                if (useCompat || loadedVideo?.id == current.id)
-                    vm.savePlaybackPosition(current, timeline.currentPosition, timeline.duration)
+                delay(200)
+                val valid=if(useCompat)compatReady else loadedVideo?.id==current.id&&renderedPage==settledPage
+                if(valid){
+                    val position=timeline.currentPosition
+                    val before=previous
+                    if(!watched&&before!=null&&position!=before&&position>=0L){
+                        vm.markPlayed(current);watched=true
+                    }
+                    previous=position
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    if(now-lastSaved>=2000){
+                        vm.savePlaybackPosition(current,position,timeline.duration);lastSaved=now
+                    }
+                }else previous=null
             }
         }
     }
@@ -616,6 +522,7 @@ private fun VideoFeed(
                 aiTags = aiTags[item.id].orEmpty(),
                 onAiTagClick = { tag -> aiTagMenu = item to tag },
                 onShare = { shareVideo(context, item) },
+                onRandom=onRandom,
                 onManageFile = { manageFile(item) },
                 onToggleBlocked = {
                     val nowBlocked = !(meta[item.id]?.blocked ?: false)
@@ -623,7 +530,7 @@ private fun VideoFeed(
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
                         val result = snackbar.showSnackbar(
-                            message = if (nowBlocked) "已隐藏视频，可在我的 → 隐藏中查看。" else "视频已恢复显示。",
+                            message = if (nowBlocked) "已隐藏视频，可在我的 → 关于与更新中查看。" else "视频已恢复显示。",
                             actionLabel = "撤销",
                             duration = SnackbarDuration.Short,
                         )
@@ -640,7 +547,6 @@ private fun VideoFeed(
         if (controlsVisible) Box(
             Modifier
                 .fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent)))
                 .statusBarsPadding()
                 .height(52.dp)
                 .padding(horizontal = 4.dp),
@@ -714,6 +620,7 @@ private fun VideoPage(
     aiTags: List<String>,
     onAiTagClick: (String) -> Unit,
     onShare: () -> Unit,
+    onRandom: (() -> Unit)?,
     onManageFile: () -> Unit,
     onToggleBlocked: () -> Unit,
     onTagClick: (String) -> Unit,
@@ -729,9 +636,8 @@ private fun VideoPage(
     var adjustment by remember { mutableStateOf<String?>(null) }
     var adjustmentTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(adjustmentTick) { if (adjustment != null) { delay(1000); adjustment = null } }
-    var playbackMenu by remember { mutableStateOf(false) }
     var decodeDialog by remember(decodeChoice){mutableStateOf(false)}
-    LaunchedEffect(playbackMenu,decodeDialog){if(timeline!=null||decodeChoice!=null)holdCallback(playbackMenu||decodeDialog)}
+    LaunchedEffect(decodeDialog){if(timeline!=null||decodeChoice!=null)holdCallback(decodeDialog)}
     DisposableEffect(timeline,decodeChoice){onDispose{holdCallback(false)}}
     var surfaceRoot by remember(item.id) { mutableStateOf<View?>(null) }
     var capturing by remember { mutableStateOf(false) }
@@ -829,20 +735,24 @@ private fun VideoPage(
             )
         }
 
-        // Bottom shade for legibility of the caption.
+        // No tinted or translucent plate over the video.
+        val capture:()->Unit={
+            if(timeline!=null&&!capturing){
+                capturing=true
+                val root=surfaceRoot
+                val position=timeline.currentPosition
+                scope.launch{
+                    val ok=captureVideoFrame(context,root,item,position)
+                    capturing=false
+                    android.widget.Toast.makeText(context,if(ok)"截图已保存到图片相册"else"此视频暂无法截帧",android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         if (controlsVisible && !landscape) {
-        Box(
-            Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(220.dp)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)))),
-        )
-
         Column(
             Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 14.dp, end = 88.dp, bottom = 64.dp),
+                .padding(start = 14.dp, end = 88.dp, bottom = 92.dp),
         ) {
             item.folder?.let {
                 Text("@$it", style = overlayText.copy(fontWeight = FontWeight.Bold, fontSize = 16.sp))
@@ -902,53 +812,36 @@ private fun VideoPage(
                 onClick = onFavorite,
             )
             SideAction(
-                icon = Icons.Filled.Tag,
-                tint = if (meta.tags.isNotEmpty()) TokCyan else Color.White,
-                label = if (meta.tags.isEmpty()) "标签" else "${meta.tags.size} 个标签",
-                onClick = onEditTags,
+                icon = Icons.Filled.Share,
+                tint = Color.White,
+                label = "分享",
+                onClick = onShare,
             )
             MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked, onManageFile = onManageFile,
-                decodeLabel=decodeChoice?.mode?.label,onDecode={decodeDialog=true},onHold={holdCallback(it)})
+                decodeLabel=decodeChoice?.mode?.label,onDecode={decodeDialog=true},onHold={holdCallback(it)},
+                onEditTags=onEditTags,onRandom=onRandom,aspectMode=aspectMode,onAspectMode=onAspectMode,
+                canCapture=timeline!=null&&!capturing,onCapture=capture)
         }
-
         }
         if (controlsVisible && timeline != null) {
-            SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter),onInteraction=onInteraction,onHoldControls=onHoldControls)
-            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 56.dp, end = 8.dp)) {
-                IconButton(onClick = { playbackMenu = true }) {
-                    Icon(if(landscape)Icons.Filled.MoreVert else Icons.Filled.Settings, if(landscape)"更多"else"播放设置", tint = Color.White)
-                }
-                DropdownMenu(expanded = playbackMenu, onDismissRequest = { playbackMenu = false }) {
-                    if(landscape&&decodeChoice!=null)DropdownMenuItem(text={Text("解码方式 · "+decodeChoice.mode.label)},onClick={playbackMenu=false;decodeDialog=true})
-                    Text("播放速度", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
-                    listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f).forEach { rate ->
-                        DropdownMenuItem(text = { Text((if (speed == rate) "✓ " else "") + rate + " 倍") },
-                            onClick = { onSpeed(rate); playbackMenu = false })
-                    }
-                    Text("画面比例", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
-                    listOf("原始比例", "铺满", "裁剪填充").forEach { mode ->
-                        DropdownMenuItem(text = { Text((if (aspectMode == mode) "✓ " else "") + mode) },
-                            onClick = { onAspectMode(mode); playbackMenu = false })
-                    }
-                    DropdownMenuItem(text = { Text("截帧保存图片") }, enabled = !capturing, onClick = {
-                        playbackMenu = false
-                        capturing = true
-                        val root = surfaceRoot
-                        val position = timeline.currentPosition
-                        scope.launch {
-                            val ok = captureVideoFrame(context, root, item, position)
-                            capturing = false
-                            android.widget.Toast.makeText(context, if (ok) "截图已保存到图片相册" else "此视频暂无法截帧", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                    })
-                }
+            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()){
+                PlaybackRates(speed,onSpeed,Modifier.fillMaxWidth().padding(start=20.dp,end=if(landscape)20.dp else 72.dp))
+                SeekBar(player=timeline,modifier=Modifier.fillMaxWidth(),onInteraction=onInteraction,onHoldControls=onHoldControls)
+            }
+        }
+        if(controlsVisible&&landscape){
+            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(end=12.dp)){
+                MoreActions(blocked=meta.blocked,onShare=onShare,onToggleBlocked=onToggleBlocked,onManageFile=onManageFile,
+                    decodeLabel=decodeChoice?.mode?.label,onDecode={decodeDialog=true},onHold={holdCallback(it)},
+                    onEditTags=onEditTags,onRandom=onRandom,aspectMode=aspectMode,onAspectMode=onAspectMode,
+                    canCapture=timeline!=null&&!capturing,onCapture=capture)
             }
         }
         if(decodeDialog&&decodeChoice!=null)DecodeModeDialog(decodeChoice,actualLabel=decodeActualLabel,
             onBeforeChange=onDecodeBeforeChange,onDismiss={decodeDialog=false})
         adjustment?.let { text ->
             Text(text, style = overlayText.copy(fontSize = 20.sp),
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(8.dp)).padding(12.dp))
+                modifier = Modifier.align(Alignment.Center).padding(12.dp))
         }
         // Keep clean playback free of permanent overlay controls; Back remains available.
         if (controlsVisible && ((landscape && (timeline != null || playError)) ||
@@ -960,7 +853,7 @@ private fun VideoPage(
                     onClick = onToggleLandscape,
                     modifier = if (landscape) Modifier.align(Alignment.BottomEnd)
                         .padding(end = 12.dp, bottom = 60.dp)
-                        .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                        
                         else Modifier.align(Alignment.TopCenter).offset(y = buttonOffset),
                 ) {
                     Icon(
@@ -974,7 +867,7 @@ private fun VideoPage(
         scrubPosition?.let { position ->
             Text(
                 "${formatDuration(position)} / ${formatDuration(timeline?.duration?.coerceAtLeast(0L) ?: 0L)}",
-                modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)).padding(12.dp),
+                modifier = Modifier.align(Alignment.Center).padding(12.dp),
                 style = overlayText.copy(fontSize = 18.sp),
             )
         }
@@ -1018,7 +911,9 @@ private fun AiTagDialog(
 /** The ⋮ button: Share and "不再显示此视频". */
 @Composable
 private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: () -> Unit, onManageFile: () -> Unit,
-    decodeLabel:String?=null,onDecode:()->Unit={},onHold:(Boolean)->Unit={}) {
+    decodeLabel:String?=null,onDecode:()->Unit={},onHold:(Boolean)->Unit={},
+    onEditTags:()->Unit={},onRandom:(()->Unit)?=null,aspectMode:String="原始比例",
+    onAspectMode:(String)->Unit={},canCapture:Boolean=false,onCapture:()->Unit={}) {
     var open by remember { mutableStateOf(false) }
     val hold by rememberUpdatedState(onHold)
     LaunchedEffect(open){hold(open)}
@@ -1026,7 +921,14 @@ private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: 
     Box {
         SideAction(icon = Icons.Filled.MoreVert, tint = Color.White, label = "更多", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if(onRandom!=null)DropdownMenuItem(text={Text("随机播放")},leadingIcon={Icon(Icons.Filled.Shuffle,null)},onClick={open=false;onRandom()})
             if(decodeLabel!=null)DropdownMenuItem(text={Text("解码方式 · "+decodeLabel)},onClick={open=false;onDecode()})
+            Text("画面比例",modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp),style=MaterialTheme.typography.labelSmall)
+            listOf("原始比例","铺满","裁剪填充").forEach{mode->
+                DropdownMenuItem(text={Text((if(aspectMode==mode)"✓ "else"")+mode)},onClick={open=false;onAspectMode(mode)})
+            }
+            DropdownMenuItem(text={Text("截帧保存图片")},enabled=canCapture,onClick={open=false;onCapture()})
+            DropdownMenuItem(text={Text("编辑标签")},leadingIcon={Icon(Icons.Filled.Tag,null)},onClick={open=false;onEditTags()})
             DropdownMenuItem(text = { Text("重命名／彻底删除") }, onClick = { open = false; onManageFile() })
             DropdownMenuItem(
                 text = { Text("分享") },
@@ -1052,11 +954,25 @@ private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: 
 
 @Composable
 private fun SideAction(icon: ImageVector, tint: Color, label: String, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        IconButton(onClick = onClick, modifier = Modifier.size(52.dp)) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(38.dp))
+    // Keep hit targets and the original rail spacing; outline only the icon, no backing plate.
+    Column(horizontalAlignment=Alignment.CenterHorizontally){
+        IconButton(onClick=onClick,modifier=Modifier.size(52.dp)){
+            Box(Modifier.size(42.dp),contentAlignment=Alignment.Center){
+                Icon(icon,null,tint=Color.Black.copy(alpha=.82f),modifier=Modifier.size(41.dp))
+                Icon(icon,label,tint=tint,modifier=Modifier.size(38.dp))
+            }
         }
-        Text(label, style = overlayText.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold))
+        Spacer(Modifier.height(16.dp))
+    }
+}
+@Composable
+private fun PlaybackRates(speed:Float,onSpeed:(Float)->Unit,modifier:Modifier=Modifier){
+    Row(modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(15.dp),verticalAlignment=Alignment.CenterVertically){
+        listOf(.5f,1f,1.5f,2f,3f,.75f,1.25f,2.5f).forEach{rate->
+            val label=if(rate%1f==0f)rate.toInt().toString()else rate.toString()
+            Text(label+"×",style=overlayText.copy(color=if(speed==rate)MediaAccent else Color.White,fontWeight=if(speed==rate)FontWeight.Bold else FontWeight.Medium,fontSize=13.sp),
+                modifier=Modifier.clickable{onSpeed(rate)}.padding(vertical=9.dp))
+        }
     }
 }
 

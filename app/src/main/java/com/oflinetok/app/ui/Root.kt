@@ -41,6 +41,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Surface
@@ -301,7 +302,7 @@ fun OflineTokRoot(
                     )
                     Tab.Videos -> AllVideosScreen(vm)
                     Tab.Photos -> GalleryScreen(onViewerOpen = { photoViewerOpen = it })
-                    Tab.Search -> SourceScreen(onViewerOpen={sourceViewerOpen=it})
+                    Tab.Search -> SourceScreen(onViewerOpen={sourceViewerOpen=it},onOpenSecurity={tab=Tab.Library;vaultSource=null;vaultOpen=true})
                     Tab.Library -> LibraryScreen(
                         vm = vm,
                         partialOnly = partialOnly,
@@ -339,14 +340,21 @@ fun OflineTokRoot(
 @Composable
 private fun AllVideosScreen(vm: AppViewModel) {
     val allVideos by vm.visibleVideos.collectAsStateWithLifecycle()
+    val meta by vm.meta.collectAsStateWithLifecycle()
+    val aiTags by vm.aiTags.collectAsStateWithLifecycle()
+    val allTags by vm.allTags.collectAsStateWithLifecycle()
+    val allAiTags by vm.allAiTags.collectAsStateWithLifecycle()
+    val allFolders by vm.allFolders.collectAsStateWithLifecycle()
+    val advanced by vm.feedFilter.collectAsStateWithLifecycle()
+    var pickFilter by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var sort by rememberSaveable { mutableStateOf("最新") }
     var menu by remember { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
     val folders = remember(allVideos) { allVideos.mapNotNull { it.path.takeIf { p -> p.isNotBlank() } }.distinct().sorted() }
-    val videos = remember(allVideos, query, folder, sort) {
-        val found = allVideos.filter { (folder == null || it.path == folder) && it.fileName.contains(query.trim(), true) }
+    val videos = remember(allVideos, query, folder, sort, advanced, meta, aiTags) {
+        val found = allVideos.filter { (folder == null || it.path == folder) && it.fileName.contains(query.trim(), true) && advanced.matches(it,meta[it.id],aiTags[it.id]) }
         when (sort) {
             "名称" -> found.sortedBy { it.fileName.lowercase() }
             "大小" -> found.sortedByDescending { it.size }
@@ -355,13 +363,13 @@ private fun AllVideosScreen(vm: AppViewModel) {
             else -> found.sortedByDescending { it.dateAdded }
         }
     }
-    val meta by vm.meta.collectAsStateWithLifecycle()
     val loading by vm.loading.collectAsStateWithLifecycle()
     val scanning by vm.scanning.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()) {
         MediaHeader("视频",videos.size)
         Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
             MediaSearch(query,{query=it},Modifier.weight(1f),"搜索视频")
+            MediaRoundAction(Icons.Filled.FilterList,"筛选",{pickFilter=true},active=!advanced.isEmpty)
             Box{
                 MediaRoundAction(Icons.Filled.Sort,"排序",{menu=true},active=sort!="最新")
                 DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
@@ -385,4 +393,5 @@ private fun AllVideosScreen(vm: AppViewModel) {
             VideoGrid(videos, meta, onOpen = { index -> vm.openFeed("全部视频", videos, index) })
         }
     }
+    if(pickFilter)FeedFilterSheet(current=advanced,allTags=allTags,allAiTags=allAiTags,allFolders=allFolders,videos=allVideos,meta=meta,aiTags=aiTags,onApply={vm.saveVideoFilter(it);pickFilter=false},onDismiss={pickFilter=false})
 }

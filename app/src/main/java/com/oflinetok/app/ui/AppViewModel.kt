@@ -89,9 +89,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun rememberHomeVideo(video: VideoItem) {
         history.edit().putLong("home_video", video.id).apply()
     }
+    private val _watchRevision=MutableStateFlow(0)
+    val watchRevision: StateFlow<Int> = _watchRevision
     fun recentlyPlayed(video: VideoItem): Long = history.getLong("recent:${video.id}", 0L)
     fun markPlayed(video: VideoItem) {
-        if (!video.externalReadOnly) history.edit().putLong("recent:${video.id}", System.currentTimeMillis()).apply()
+        if (!video.externalReadOnly) {
+            history.edit().putLong("recent:${video.id}", System.currentTimeMillis()).apply()
+            _watchRevision.value++
+        }
     }
     private val backup = BackupManager(app)
     private val duplicateFinder = DuplicateFinder(app.contentResolver)
@@ -361,6 +366,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             .putBoolean("active", !filter.isEmpty)
             .apply()
         reshuffle()
+    }
+
+    fun saveVideoFilter(filter:FeedFilter){
+        if(_filterActive.value)setFilterActive(false)
+        applyFeedFilterKeepingTab(filter)
     }
 
     fun reshuffle() {

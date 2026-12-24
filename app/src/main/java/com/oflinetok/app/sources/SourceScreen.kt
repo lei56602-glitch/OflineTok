@@ -52,6 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oflinetok.app.ui.*
+import com.oflinetok.app.vault.VaultStore
+import com.oflinetok.app.vault.VaultBiometrics
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -60,7 +63,7 @@ private data class SourceDraft(val original:MediaSource?=null,val name:String=""
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
+internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={}){
     val context=LocalContext.current
     val prefs=remember{context.getSharedPreferences("source_ui",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
@@ -68,9 +71,17 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     var hiddenIds by remember{mutableStateOf(prefs.getStringSet("hidden_sources",emptySet()).orEmpty().toSet())}
     var revealHidden by remember{mutableStateOf(false)}
     var authSignal by remember{mutableStateOf<CancellationSignal?>(null)}
+    val vault=remember{VaultStore(context)}
+    val biometrics=remember{VaultBiometrics(context)}
+    val securityPrefs=remember{context.getSharedPreferences("vault_security_preferences",Context.MODE_PRIVATE)}
+    var privateIntro by remember{mutableStateOf(false)}
+    var passwordPrompt by remember{mutableStateOf(false)}
+    var passwordChecking by remember{mutableStateOf(false)}
+    var authError by remember{mutableStateOf<String?>(null)}
+    var authEpoch by remember{mutableIntStateOf(0)}
     val activity=remember(context){HiddenSourceAuth.activity(context)}
     val visibleSources=remember(sources,hiddenIds,revealHidden){
-        sources.filter{SourceVisibility.allows(it.id,hiddenIds,revealHidden)}
+        sources.filter{SourceVisibility.belongs(it.id,hiddenIds,revealHidden)}
     }
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
@@ -97,34 +108,44 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
         // Persist only IDs, not credentials. A fresh session never restores the reveal state.
         hiddenIds=next.toSet();prefs.edit().putStringSet("hidden_sources",hiddenIds).apply()
     }
-    fun lockHidden(){
-        authSignal?.cancel();authSignal=null
-        revealHidden=false
-        // Close every route that could still show a hidden source after relocking.
+    fun clearCinema(){
         play=null;details=null;draft=null;remove=null;manage=false;filters=false;message=null
         search="";group="";sourceFilter=null;remoteRows=emptyMap();liveCoverFallbacks=emptyMap()
-        pageError=null
+        favoritesOnly=false;pageError=null
+    }
+    fun lockHidden(){
+        authEpoch++;val pending=authSignal;authSignal=null;pending?.cancel()
+        passwordPrompt=false;privateIntro=false;passwordChecking=false;authError=null
+        revealHidden=false;clearCinema()
+    }
+    fun enterPrivate(){
+        clearCinema();passwordPrompt=false;privateIntro=false;authError=null;revealHidden=true
     }
     fun toggleHidden(){
-        if(revealHidden){lockHidden();return}
-        if(authSignal!=null)return
-        val host=activity?:run{message="无法调用手机生物识别";return}
-        val signal=CancellationSignal();authSignal=signal
-        HiddenSourceAuth.authenticate(host,signal,onSuccess={
-            if(authSignal===signal&&!signal.isCanceled){authSignal=null;revealHidden=true}
-        },onError={error->
-            if(authSignal===signal){authSignal=null;if(error.isNotBlank())message=error}
-        })
+        if(revealHidden)return
+        if(authSignal!=null||passwordPrompt||privateIntro||passwordChecking)return
+        if(!vault.configured){
+            if(!prefs.getBoolean("private_cinema_intro",false))privateIntro=true else enterPrivate()
+            return
+        }
+        val host=activity
+        if(host!=null&&biometrics.enrolled&&biometrics.available()&&securityPrefs.getBoolean("biometricDefault",true)){
+            val signal=CancellationSignal();authSignal=signal
+            biometrics.authenticate(host,signal,null,onUnlocked={key->
+                key.fill(0)
+                if(authSignal===signal&&!signal.isCanceled){authSignal=null;enterPrivate()}
+            },onComplete={ok,_->
+                if(authSignal===signal){authSignal=null;if(!ok)passwordPrompt=true}
+            })
+        }else passwordPrompt=true
     }
     fun markHidden(source:MediaSource,hidden:Boolean){
-        if(!hidden&&!revealHidden)return
-        if(hidden&&!HiddenSourceAuth.available(context)){message="请先在手机设置中录入指纹或人脸，避免隐藏后无法查看";return}
+        if(!SourceVisibility.belongs(source.id,hiddenIds,revealHidden))return
         saveHidden(if(hidden)hiddenIds+source.id else hiddenIds-source.id)
-        if(hidden)lockHidden()
+        clearCinema()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){
-        authSignal?.cancel();authSignal=null
-        if(revealHidden)lockHidden()
+        if(revealHidden||authSignal!=null||passwordPrompt||privateIntro||passwordChecking)lockHidden()
     }
     DisposableEffect(activity,revealHidden){
         val window=activity?.window
@@ -180,12 +201,13 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             busy=false
             result.onSuccess{(next,imported)->
                 saveHidden(SourceVisibility.afterImport(hiddenIds,d.original?.id,imported.map{it.id}.toSet()))
+                if(d.original==null&&revealHidden)lockHidden()
                 sources=next;remoteRows=emptyMap();pageError=null
-                val first=imported.firstOrNull()?.takeIf{SourceVisibility.allows(it.id,hiddenIds,revealHidden)}?.let{it.items.firstOrNull()?.kind?:it.kind}
+                val first=imported.firstOrNull()?.takeIf{SourceVisibility.belongs(it.id,hiddenIds,revealHidden)}?.let{it.items.firstOrNull()?.kind?:it.kind}
                 if(first!=null)mode=first
                 if(mode!=null)prefs.edit().putString("kind",mode?.name).apply()
                 group="";sourceFilter=null;search=""
-            }.onFailure{if(d.original==null||SourceVisibility.allows(d.original.id,hiddenIds,revealHidden)){message="导入失败： "+(it.localizedMessage?:"无法识别此接口");draft=d}}
+            }.onFailure{if(d.original==null||SourceVisibility.belongs(d.original.id,hiddenIds,revealHidden)){message="导入失败： "+(it.localizedMessage?:"无法识别此接口");draft=d}}
         }
     }
     val kinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
@@ -246,7 +268,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     }
     val hasNext=activeSources.any{s->s.cms&&(remoteRows[s.id]?:s).let{it.page<it.pageCount}}
     fun open(item:NetworkItem){
-        if(busy||!SourceVisibility.allows(item.sourceId,hiddenIds,revealHidden))return
+        if(busy||!SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden))return
         if(item.item.kind==SourceKind.Plugin){message=item.item.description;return}
         if(item.item.kind==SourceKind.Web){
             val address=item.item.externalUrl
@@ -262,7 +284,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             scope.launch{
                 val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item)}}
                 busy=false
-                if(SourceVisibility.allows(item.sourceId,hiddenIds,revealHidden)){
+                if(SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden)){
                     resolved.onSuccess{details=item.copy(item=it)}.onFailure{message=it.localizedMessage?:"无法读取剧集"}
                 }
             }
@@ -276,35 +298,29 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
         NetworkPlayer(play!!,onBack={play=null},onFavorite=::favorite,isFavorite={it.key in favorites});return
     }
     Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
             Text("播放源",color=Color.White,fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-            MediaRoundAction(if(revealHidden)Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
-                if(revealHidden)"隐藏私有源"else"显示隐藏源",::toggleHidden,active=revealHidden,enabled=loaded&&authSignal==null)
-            if(visibleSources.isNotEmpty()){
-                MediaRoundAction(Icons.Filled.Search,"搜索",{searchOpen=!searchOpen},active=searchOpen)
-                MediaRoundAction(Icons.Filled.Star,"收藏",{favoritesOnly=!favoritesOnly},active=favoritesOnly)
-                MediaRoundAction(Icons.Filled.Settings,"管理播放源",{manage=true})
-            }
+            TextButton(onClick={manage=true},enabled=loaded){Icon(Icons.Filled.Settings,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("管理",color=MediaAccent)}
         }
-        AnimatedVisibility(searchOpen&&visibleSources.isNotEmpty()){
-            MediaSearch(search,{search=it},Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),"搜索影视、频道或视频")
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+            MediaSearch(search,{search=it},Modifier.weight(1f),"搜索影视、频道或视频")
+            MediaRoundAction(Icons.Filled.Star,"收藏",{favoritesOnly=!favoritesOnly},active=favoritesOnly)
         }
-        // Keep the entry cards in the same composition; animate size and placement only
-        // after a successfully persisted import. Failed imports never collapse the empty view.
-        Column(Modifier.fillMaxWidth().animateContentSize(tween(300))){
-            if(!loaded){
-                Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
-            }else{
-                AnimatedContent(targetState=visibleSources.isNotEmpty(),transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(130))},label="sourceEntries"){compact->
-                    if(compact)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        SourceEntry("添加网络源",Icons.Filled.Link,true,Modifier.weight(1f),busy){draft=SourceDraft()}
-                        SourceEntry("导入播放源",Icons.Filled.FileOpen,true,Modifier.weight(1f),busy){picker.launch(arrayOf("*/*"))}
-                    }else Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                        Spacer(Modifier.height(36.dp))
-                        SourceEntry("添加网络播放源",Icons.Filled.Link,false,Modifier.fillMaxWidth(),busy){draft=SourceDraft()}
-                        SourceEntry("导入播放源",Icons.Filled.FileOpen,false,Modifier.fillMaxWidth(),busy){picker.launch(arrayOf("*/*"))}
-                    }
+        TabRow(selectedTabIndex=if(revealHidden)1 else 0,containerColor=MediaBackground,contentColor=MediaAccent){
+            Tab(selected=!revealHidden,onClick={if(revealHidden||authSignal!=null||passwordPrompt||privateIntro)lockHidden()},text={Text("公开影院")})
+            Tab(selected=revealHidden,onClick=::toggleHidden,enabled=loaded,text={
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                    Text("私人影院");Icon(Icons.Filled.Lock,"私人影院",modifier=Modifier.size(14.dp))
                 }
+            })
+        }
+        if(!loaded){
+            Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
+        }else if(visibleSources.isEmpty()&&!revealHidden){
+            Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                Spacer(Modifier.height(20.dp))
+                SourceEntry("添加网络播放源",Icons.Filled.Link,false,Modifier.fillMaxWidth(),busy){draft=SourceDraft()}
+                SourceEntry("导入播放源",Icons.Filled.FileOpen,false,Modifier.fillMaxWidth(),busy){picker.launch(arrayOf("*/*"))}
             }
         }
         if(busy||pageBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
@@ -330,9 +346,9 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
                 }
             }
             if(shown.isEmpty()&&!hasNext)Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy)"正在加载"else"没有匹配内容",color=MediaMuted)}
-            else key(currentKind,group,search,sourceFilter){
-                val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt("grid:"+currentKind?.name,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
-                DisposableEffect(state,currentKind){onDispose{prefs.edit().putInt("grid:"+currentKind?.name,state.firstVisibleItemIndex).apply()}}
+            else key(revealHidden,currentKind,group,search,sourceFilter){
+                val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt("grid:"+revealHidden+":"+currentKind?.name,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
+                DisposableEffect(state,currentKind){onDispose{prefs.edit().putInt("grid:"+revealHidden+":"+currentKind?.name,state.firstVisibleItemIndex).apply()}}
                 LazyVerticalGrid(columns=GridCells.Adaptive(if(currentKind==SourceKind.Live)112.dp else if(currentKind==SourceKind.Plugin||currentKind==SourceKind.Web)145.dp else 104.dp),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     items(shown,key={it.key}){item->SourceCard(item,item.key in favorites){open(item)}}
@@ -358,6 +374,29 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
                 }
             }
         }
+    }
+    if(privateIntro){
+        AlertDialog(onDismissRequest={privateIntro=false},title={Text("私人影院")},text={Text("当前尚未设置隐私空间密码。可直接进入；设置后将使用相同的密码或已启用的生物识别验证。前往「我的」，连续点击小李视频三次即可设置。")},
+            confirmButton={TextButton(onClick={privateIntro=false;prefs.edit().putBoolean("private_cinema_intro",true).apply();onOpenSecurity()}){Text("前往设置")}},
+            dismissButton={TextButton(onClick={prefs.edit().putBoolean("private_cinema_intro",true).apply();enterPrivate()}){Text("暂不设置，直接进入")}})
+    }
+    if(passwordPrompt){
+        var password by remember{mutableStateOf("")}
+        AlertDialog(onDismissRequest={if(!passwordChecking){password="";lockHidden()}},title={Text("验证隐私空间密码")},
+            text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                OutlinedTextField(password,{password=it;authError=null},label={Text("密码")},singleLine=true,visualTransformation=PasswordVisualTransformation(),enabled=!passwordChecking)
+                authError?.let{Text(it,color=MaterialTheme.colorScheme.error)}
+                TextButton(onClick={password="";lockHidden();onOpenSecurity()},enabled=!passwordChecking){Text("忘记密码？前往隐私空间")}
+            }},
+            confirmButton={TextButton(enabled=password.isNotEmpty()&&!passwordChecking,onClick={
+                val entered=password.toCharArray();password="";passwordChecking=true;authError=null
+                val epoch=authEpoch
+                scope.launch{
+                    val ok=withContext(Dispatchers.IO){try{vault.unlock(entered).fill(0);true}catch(_:Exception){false}finally{entered.fill(0.toChar())}}
+                    if(epoch==authEpoch){passwordChecking=false;if(ok)enterPrivate()else authError="密码错误，请重试"}
+                }
+            }){Text(if(passwordChecking)"验证中…"else"进入私人影院")}},
+            dismissButton={TextButton(onClick={password="";lockHidden()},enabled=!passwordChecking){Text("取消")}})
     }
     draft?.let{d->
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -389,24 +428,26 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
         ModalBottomSheet(onDismissRequest={manage=false},sheetState=sheet,containerColor=MediaSurface){
             Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
                 Text("管理播放源",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f),color=Color.White)
-                TextButton(enabled=authSignal==null,onClick=::toggleHidden){
-                    Icon(if(revealHidden)Icons.Filled.Visibility else Icons.Filled.VisibilityOff,null,modifier=Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp));Text(if(revealHidden)"隐藏私有源"else"显示隐藏源")
-                }
+                Text(if(revealHidden)"私人影院"else"公开影院",color=MediaMuted)
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                SourceEntry("添加网络源",Icons.Filled.Link,true,Modifier.weight(1f),busy){manage=false;draft=SourceDraft()}
+                SourceEntry("导入播放源",Icons.Filled.FileOpen,true,Modifier.weight(1f),busy){manage=false;picker.launch(arrayOf("*/*"))}
+            }
+            if(revealHidden)Text("新导入的源默认公开，可在公开影院管理中移入私人影院。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
                 items(visibleSources,key={it.id}){s->
                     val hidden=s.id in hiddenIds
                     var actions by remember(s.id){mutableStateOf(false)}
                     ListItem(headlineContent={Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                        supportingContent={Text((if(hidden)"已隐藏 · "else"")+s.items.size.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、"))},
+                        supportingContent={Text((if(hidden)"私人 · "else"")+s.items.size.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、"))},
                         leadingContent={Icon(if(hidden)Icons.Filled.Lock else Icons.Filled.Dns,null,tint=MediaAccent)},
                         trailingContent={Box{
                             IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}
                             DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
                                 if(s.url.isNotBlank())DropdownMenuItem(text={Text("更新播放源")},leadingIcon={Icon(Icons.Filled.Refresh,null)},onClick={actions=false;manage=false;submit(SourceDraft(s,s.name,s.url,s.kind))})
                                 DropdownMenuItem(text={Text("编辑播放源")},leadingIcon={Icon(Icons.Filled.Edit,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,s.url,s.kind)})
-                                DropdownMenuItem(text={Text(if(hidden)"取消隐藏"else"隐藏此源")},leadingIcon={Icon(if(hidden)Icons.Filled.Visibility else Icons.Filled.VisibilityOff,null)},onClick={actions=false;markHidden(s,!hidden)})
+                                DropdownMenuItem(text={Text(if(hidden)"移回公开影院"else"移入私人影院")},leadingIcon={Icon(if(hidden)Icons.Filled.LockOpen else Icons.Filled.Lock,null)},onClick={actions=false;markHidden(s,!hidden)})
                                 DropdownMenuItem(text={Text("删除播放源",color=MaterialTheme.colorScheme.error)},leadingIcon={Icon(Icons.Filled.Delete,null)},onClick={actions=false;manage=false;remove=s})
                             }
                         }})

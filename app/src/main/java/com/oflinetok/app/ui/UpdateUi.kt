@@ -138,7 +138,7 @@ private fun AvailableBody(info: UpdateInfo, current: String) {
 }
 
 @Composable
-fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss: () -> Unit) {
+fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss: () -> Unit, onHiddenVideos: () -> Unit = {}) {
     val context = LocalContext.current
     val autoCheck by updates.autoCheck.collectAsStateWithLifecycle()
 
@@ -171,6 +171,7 @@ fun AboutDialog(updates: UpdateViewModel, onMissingVideos: () -> Unit, onDismiss
                     )
                 }) { Text("查看 GitHub 项目") }
                 TextButton(onClick = onMissingVideos) { Text("找不到视频？") }
+                TextButton(onClick = onHiddenVideos) { Text("隐藏与重复视频") }
                 Spacer(Modifier.height(8.dp))
                 SmartFeaturesRow()
             }
