@@ -78,6 +78,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     var passwordPrompt by remember{mutableStateOf(false)}
     var passwordChecking by remember{mutableStateOf(false)}
     var authError by remember{mutableStateOf<String?>(null)}
+    var biometricError by remember{mutableStateOf<String?>(null)}
     var authEpoch by remember{mutableIntStateOf(0)}
     val activity=remember(context){HiddenSourceAuth.activity(context)}
     val visibleSources=remember(sources,hiddenIds,revealHidden){
@@ -90,6 +91,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     var manage by remember{mutableStateOf(false)}
     var remove by remember{mutableStateOf<MediaSource?>(null)}
     var mode by remember{mutableStateOf(SourceKind.parse(prefs.getString("kind",null)))}
+    var selectedProject by remember{mutableStateOf<SourceProject?>(null)}
+    var browseEpoch by remember{mutableIntStateOf(0)}
     var group by remember{mutableStateOf("")}
     var sourceFilter by remember{mutableStateOf<String?>(null)}
     var search by remember{mutableStateOf("")}
@@ -109,21 +112,25 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         hiddenIds=next.toSet();prefs.edit().putStringSet("hidden_sources",hiddenIds).apply()
     }
     fun clearCinema(){
+        browseEpoch++;selectedProject=null;mode=null
         play=null;details=null;draft=null;remove=null;manage=false;filters=false;message=null
         search="";group="";sourceFilter=null;remoteRows=emptyMap();liveCoverFallbacks=emptyMap()
         favoritesOnly=false;pageError=null
     }
-    fun lockHidden(){
+    fun cancelPrivateAuth(){
         authEpoch++;val pending=authSignal;authSignal=null;pending?.cancel()
-        passwordPrompt=false;privateIntro=false;passwordChecking=false;authError=null
+        passwordPrompt=false;privateIntro=false;passwordChecking=false;authError=null;biometricError=null
+    }
+    fun lockHidden(){
+        cancelPrivateAuth()
         revealHidden=false;clearCinema()
     }
     fun enterPrivate(){
-        clearCinema();passwordPrompt=false;privateIntro=false;authError=null;revealHidden=true
+        clearCinema();passwordPrompt=false;privateIntro=false;authError=null;biometricError=null;revealHidden=true
     }
     fun toggleHidden(){
         if(revealHidden)return
-        if(authSignal!=null||passwordPrompt||privateIntro||passwordChecking)return
+        if(authSignal!=null||passwordPrompt||privateIntro||passwordChecking||biometricError!=null)return
         if(!vault.configured){
             if(!prefs.getBoolean("private_cinema_intro",false))privateIntro=true else enterPrivate()
             return
@@ -134,8 +141,12 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             biometrics.authenticate(host,signal,null,onUnlocked={key->
                 key.fill(0)
                 if(authSignal===signal&&!signal.isCanceled){authSignal=null;enterPrivate()}
-            },onComplete={ok,_->
-                if(authSignal===signal){authSignal=null;if(!ok)passwordPrompt=true}
+            },onComplete={ok,info->
+                if(authSignal===signal){authSignal=null;if(!ok)biometricError=info}
+            },onUsePassword={
+                if(authSignal===signal){authSignal=null;passwordPrompt=true}
+            },onCanceled={
+                if(authSignal===signal){authSignal=null}
             })
         }else passwordPrompt=true
     }
@@ -145,7 +156,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         clearCinema()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){
-        if(revealHidden||authSignal!=null||passwordPrompt||privateIntro||passwordChecking)lockHidden()
+        if(revealHidden)lockHidden()else if(authSignal!=null||passwordPrompt||privateIntro||passwordChecking||biometricError!=null)cancelPrivateAuth()
     }
     DisposableEffect(activity,revealHidden){
         val window=activity?.window
@@ -204,15 +215,32 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 if(d.original==null&&revealHidden)lockHidden()
                 sources=next;remoteRows=emptyMap();pageError=null
                 val first=imported.firstOrNull()?.takeIf{SourceVisibility.belongs(it.id,hiddenIds,revealHidden)}?.let{it.items.firstOrNull()?.kind?:it.kind}
-                if(first!=null)mode=first
-                if(mode!=null)prefs.edit().putString("kind",mode?.name).apply()
+                if(first!=null){mode=first;selectedProject=SourceProject.of(first);browseEpoch++}
+                if(mode!=null&&!revealHidden)prefs.edit().putString("kind",mode?.name).apply()
                 group="";sourceFilter=null;search=""
             }.onFailure{if(d.original==null||SourceVisibility.belongs(d.original.id,hiddenIds,revealHidden)){message="导入失败： "+(it.localizedMessage?:"无法识别此接口");draft=d}}
         }
     }
-    val kinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
-    val currentKind=mode?.takeIf{it in kinds}?:kinds.firstOrNull()
-    val activeSources=remember(visibleSources,currentKind,sourceFilter){visibleSources.filter{s->(sourceFilter==null||sourceFilter==s.id)&&(s.kind==currentKind||s.items.any{it.kind==currentKind})}}
+    val availableKinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
+    val project=selectedProject?:SourceProject.of(mode?.takeIf{it in availableKinds}?:SourceProject.OnDemand.kinds.firstOrNull{it in availableKinds}?:availableKinds.firstOrNull()?:SourceKind.Film)
+    val kinds=project.kinds
+    val currentKind=mode?.takeIf{it in kinds}?:availableKinds.firstOrNull{it in kinds}?:kinds.first()
+    val activeSources=remember(visibleSources,currentKind,sourceFilter){visibleSources.filter{s->(sourceFilter==null||sourceFilter==s.id)&&SourceProject.hasKind(s,currentKind)}}
+    fun switchProject(next:SourceProject){
+        if(project==next)return
+        browseEpoch++;selectedProject=next
+        mode=next.kinds.firstOrNull{it in availableKinds}?:next.kinds.first()
+        if(!revealHidden)prefs.edit().putString("kind",mode?.name).apply()
+        group="";sourceFilter=null;search="";favoritesOnly=false;filters=false
+        details=null;remoteRows=emptyMap();liveCoverFallbacks=emptyMap();pageError=null
+    }
+    fun switchKind(next:SourceKind){
+        if(currentKind==next)return
+        browseEpoch++;mode=next;selectedProject=SourceProject.of(next)
+        if(!revealHidden)prefs.edit().putString("kind",next.name).apply()
+        group="";sourceFilter=null;search="";favoritesOnly=false;filters=false
+        details=null;remoteRows=emptyMap();liveCoverFallbacks=emptyMap();pageError=null
+    }
     LaunchedEffect(activeSources,currentKind,remoteRows){
         if(currentKind==SourceKind.Live){
             for(source in activeSources){
@@ -228,12 +256,16 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }}
     }
     val groups=remember(activeSources,remoteRows,currentKind){
-        activeSources.flatMap{s->s.categoryNames+s.categories.keys+(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}.map{it.category}}.filter{it.isNotBlank()}.distinct()
+        activeSources.flatMap{s->
+            val scopedItems=(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}
+            val sourceGroups=if(s.items.all{it.kind==currentKind})s.categoryNames+s.categories.keys else emptyList()
+            sourceGroups+scopedItems.map{it.category}
+        }.filter{it.isNotBlank()}.distinct()
     }
     val shown=remember(categoryItems,group,search,favoritesOnly,favorites,remoteRows){
         categoryItems.filter{(group.isBlank()||it.item.category==group)&&it.item.title.contains(search.trim(),true)&&(!favoritesOnly||it.key in favorites)}
     }
-    val pageScope=remember(activeSources,group,search){Any()}
+    val pageScope=remember(activeSources,project,currentKind,revealHidden,group,search){Any()}
     var pagingRequest by remember(pageScope){mutableIntStateOf(0)}
     LaunchedEffect(pageScope){
         remoteRows=emptyMap();pageError=null
@@ -281,10 +313,11 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         if(item.item.kind==SourceKind.Film||item.item.kind==SourceKind.Drama){
             val source=sources.firstOrNull{it.id==item.sourceId}?:return
             busy=true
+            val requestEpoch=browseEpoch
             scope.launch{
                 val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item)}}
                 busy=false
-                if(SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden)){
+                if(requestEpoch==browseEpoch&&SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden)){
                     resolved.onSuccess{details=item.copy(item=it)}.onFailure{message=it.localizedMessage?:"无法读取剧集"}
                 }
             }
@@ -303,16 +336,27 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             TextButton(onClick={manage=true},enabled=loaded){Icon(Icons.Filled.Settings,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("管理",color=MediaAccent)}
         }
         Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            MediaSearch(search,{search=it},Modifier.weight(1f),"搜索影视、频道或视频")
+            MediaSearch(search,{search=it},Modifier.weight(1f),when(project){SourceProject.OnDemand->"搜索影视、短剧或视频";SourceProject.Live->"搜索频道";SourceProject.Other->"搜索其他来源"})
             MediaRoundAction(Icons.Filled.Star,"收藏",{favoritesOnly=!favoritesOnly},active=favoritesOnly)
         }
         TabRow(selectedTabIndex=if(revealHidden)1 else 0,containerColor=MediaBackground,contentColor=MediaAccent){
-            Tab(selected=!revealHidden,onClick={if(revealHidden||authSignal!=null||passwordPrompt||privateIntro)lockHidden()},text={Text("公开影院")})
+            Tab(selected=!revealHidden,onClick={if(revealHidden)lockHidden()else cancelPrivateAuth()},text={Text("公开影院")})
             Tab(selected=revealHidden,onClick=::toggleHidden,enabled=loaded,text={
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
                     Text("私人影院");Icon(Icons.Filled.Lock,"私人影院",modifier=Modifier.size(14.dp))
                 }
             })
+        }
+        if(loaded){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=9.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                SourceProjectEntry("影视点播",Icons.Filled.Movie,project==SourceProject.OnDemand,Modifier.weight(1f)){switchProject(SourceProject.OnDemand)}
+                SourceProjectEntry("电视直播",Icons.Filled.LiveTv,project==SourceProject.Live,Modifier.weight(1f)){switchProject(SourceProject.Live)}
+            }
+            if(availableKinds.any{it in SourceProject.Other.kinds}){
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.End){
+                    TextButton(onClick={switchProject(SourceProject.Other)}){Icon(Icons.Filled.Extension,null,modifier=Modifier.size(17.dp));Spacer(Modifier.width(5.dp));Text("其他来源",color=if(project==SourceProject.Other)MediaAccent else MediaMuted)}
+                }
+            }
         }
         if(!loaded){
             Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
@@ -329,8 +373,10 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 if(loaded)Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Filled.LiveTv,null,tint=MediaMuted,modifier=Modifier.size(54.dp));Spacer(Modifier.height(8.dp));Text("暂无播放源",color=MediaMuted)}
             }
         }else{
-            LazyRow(contentPadding=PaddingValues(horizontal=12.dp,vertical=5.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                items(kinds){k->SourcePill(k.label,currentKind==k){mode=k;prefs.edit().putString("kind",k.name).apply();group="";sourceFilter=null;search=""}}
+            if(project!=SourceProject.Live){
+                LazyRow(contentPadding=PaddingValues(horizontal=12.dp,vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    items(kinds){k->SourcePill(if(k==SourceKind.Film)"影视"else k.label,currentKind==k){switchKind(k)}}
+                }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
                 LazyRow(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(vertical=5.dp)){
@@ -341,14 +387,15 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     MediaRoundAction(Icons.Filled.FilterList,"筛选来源",{filters=true},active=sourceFilter!=null)
                     DropdownMenu(expanded=filters,onDismissRequest={filters=false}){
                         DropdownMenuItem(text={Text("全部来源")},onClick={sourceFilter=null;filters=false;group=""})
-                        visibleSources.filter{s->s.items.any{it.kind==currentKind}}.forEach{s->DropdownMenuItem(text={Text(s.name)},onClick={sourceFilter=s.id;filters=false;group=""})}
+                        visibleSources.filter{s->SourceProject.hasKind(s,currentKind)}.forEach{s->DropdownMenuItem(text={Text(s.name)},onClick={sourceFilter=s.id;filters=false;group=""})}
                     }
                 }
             }
-            if(shown.isEmpty()&&!hasNext)Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy)"正在加载"else"没有匹配内容",color=MediaMuted)}
-            else key(revealHidden,currentKind,group,search,sourceFilter){
-                val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt("grid:"+revealHidden+":"+currentKind?.name,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
-                DisposableEffect(state,currentKind){onDispose{prefs.edit().putInt("grid:"+revealHidden+":"+currentKind?.name,state.firstVisibleItemIndex).apply()}}
+            if(shown.isEmpty()&&!hasNext)Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy)"正在加载"else if(activeSources.isEmpty())when(project){SourceProject.Live->"暂无直播源";SourceProject.OnDemand->"暂无${currentKind.label}源";SourceProject.Other->"暂无其他来源"}else"没有匹配内容",color=MediaMuted)}
+            else key(revealHidden,project,currentKind,group,search,sourceFilter){
+                val scrollKey="grid:"+revealHidden+":"+currentKind.name
+                val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt(scrollKey,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
+                DisposableEffect(state,scrollKey){onDispose{prefs.edit().putInt(scrollKey,state.firstVisibleItemIndex).apply()}}
                 LazyVerticalGrid(columns=GridCells.Adaptive(if(currentKind==SourceKind.Live)112.dp else if(currentKind==SourceKind.Plugin||currentKind==SourceKind.Web)145.dp else 104.dp),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
                     horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                     items(shown,key={it.key}){item->SourceCard(item,item.key in favorites){open(item)}}
@@ -380,9 +427,14 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             confirmButton={TextButton(onClick={privateIntro=false;prefs.edit().putBoolean("private_cinema_intro",true).apply();onOpenSecurity()}){Text("前往设置")}},
             dismissButton={TextButton(onClick={prefs.edit().putBoolean("private_cinema_intro",true).apply();enterPrivate()}){Text("暂不设置，直接进入")}})
     }
+    biometricError?.let{error->
+        AlertDialog(onDismissRequest={biometricError=null},title={Text("生物识别不可用")},text={Text(error)},
+            confirmButton={TextButton(onClick={biometricError=null;passwordPrompt=true}){Text("使用密码")}},
+            dismissButton={TextButton(onClick={biometricError=null}){Text("取消")}})
+    }
     if(passwordPrompt){
         var password by remember{mutableStateOf("")}
-        AlertDialog(onDismissRequest={if(!passwordChecking){password="";lockHidden()}},title={Text("验证隐私空间密码")},
+        AlertDialog(onDismissRequest={if(!passwordChecking){password="";cancelPrivateAuth()}},title={Text("验证隐私空间密码")},
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 OutlinedTextField(password,{password=it;authError=null},label={Text("密码")},singleLine=true,visualTransformation=PasswordVisualTransformation(),enabled=!passwordChecking)
                 authError?.let{Text(it,color=MaterialTheme.colorScheme.error)}
@@ -396,7 +448,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     if(epoch==authEpoch){passwordChecking=false;if(ok)enterPrivate()else authError="密码错误，请重试"}
                 }
             }){Text(if(passwordChecking)"验证中…"else"进入私人影院")}},
-            dismissButton={TextButton(onClick={password="";lockHidden()},enabled=!passwordChecking){Text("取消")}})
+            dismissButton={TextButton(onClick={password="";cancelPrivateAuth()},enabled=!passwordChecking){Text("取消")}})
     }
     draft?.let{d->
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -482,6 +534,17 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     message?.let{AlertDialog(onDismissRequest={message=null},title={Text("播放源")},text={Text(it)},confirmButton={TextButton(onClick={message=null}){Text("确定")}})}
 }
 
+@Composable
+private fun SourceProjectEntry(title:String,icon:ImageVector,selected:Boolean,modifier:Modifier,onClick:()->Unit){
+    val background by animateColorAsState(if(selected)Color(0xFF294651)else MediaSurface,label="sourceProject")
+    val tint by animateColorAsState(if(selected)MediaAccent else Color(0xFFD7DCE2),label="sourceProjectTint")
+    Column(modifier.height(70.dp).clip(RoundedCornerShape(16.dp)).background(background).clickable(onClick=onClick),
+        verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+        Icon(icon,null,tint=tint,modifier=Modifier.size(23.dp))
+        Spacer(Modifier.height(5.dp))
+        Text(title,color=tint,style=MaterialTheme.typography.labelLarge)
+    }
+}
 @Composable
 private fun SourceEntry(title:String,icon:ImageVector,compact:Boolean,modifier:Modifier,busy:Boolean,onClick:()->Unit){
     Row(modifier.height(if(compact)58.dp else 88.dp).clip(RoundedCornerShape(if(compact)18.dp else 24.dp))

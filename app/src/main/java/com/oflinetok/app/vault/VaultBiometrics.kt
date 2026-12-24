@@ -53,7 +53,7 @@ internal class VaultBiometrics(private val context:Context){
         }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply{init(builder.build())}.generateKey()
     }
-    fun authenticate(activity:Activity,signal:CancellationSignal,master:ByteArray?,onUnlocked:(ByteArray)->Unit,onComplete:(Boolean,String)->Unit){
+    fun authenticate(activity:Activity,signal:CancellationSignal,master:ByteArray?,onUnlocked:(ByteArray)->Unit,onComplete:(Boolean,String)->Unit,onUsePassword:(()->Unit)?=null,onCanceled:(()->Unit)?=null){
         if(Build.VERSION.SDK_INT<28||!available()){onComplete(false,"设备没有可用的强生物识别，请使用密码");return}
         val enabling=master!=null
         try{
@@ -68,7 +68,10 @@ internal class VaultBiometrics(private val context:Context){
             }
             val builder=BiometricPrompt.Builder(activity).setTitle(if(enabling)"启用生物识别解锁" else "验证身份")
                 .setSubtitle("仅用于私密空间")
-                .setNegativeButton("使用密码",activity.mainExecutor){_,_->signal.cancel();onComplete(false,"已取消")}
+                .setNegativeButton("使用密码",activity.mainExecutor){_,_->
+                    signal.cancel()
+                    if(onUsePassword!=null)onUsePassword()else onComplete(false,"已取消")
+                }
             if(Build.VERSION.SDK_INT>=30)builder.setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             val prompt=builder.build()
             prompt.authenticate(BiometricPrompt.CryptoObject(cipher),signal,activity.mainExecutor,object:BiometricPrompt.AuthenticationCallback(){
@@ -92,7 +95,10 @@ internal class VaultBiometrics(private val context:Context){
                     }catch(_:Exception){onComplete(false,"生物识别密钥不可用，请使用密码重新设置")}
                 }
                 override fun onAuthenticationError(errorCode:Int,errString:CharSequence){
-                    if(!signal.isCanceled)onComplete(false,"验证未完成，请使用密码")
+                    if(signal.isCanceled)return
+                    if(onCanceled!=null&&(errorCode==BiometricPrompt.BIOMETRIC_ERROR_CANCELED||errorCode==BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED)){
+                        onCanceled()
+                    }else onComplete(false,"验证未完成，请使用密码")
                 }
             })
         }catch(_:Exception){onComplete(false,"生物识别不可用，请使用密码")}
