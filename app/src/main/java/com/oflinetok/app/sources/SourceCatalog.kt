@@ -23,7 +23,7 @@ internal enum class SourceKind(val label:String){
 internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
-    val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="")
+    val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="",val metadata:SourceMetadata=SourceMetadata())
 internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="")
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
@@ -263,7 +263,7 @@ internal object SourceCatalog{
                         val from=mutableListOf<String>();val urls=mutableListOf<String>()
                         while(e!=org.xmlpull.v1.XmlPullParser.END_DOCUMENT&&!(e==org.xmlpull.v1.XmlPullParser.END_TAG&&parser.depth==depth)){
                             if(e==org.xmlpull.v1.XmlPullParser.START_TAG){
-                                val field=when(parser.name){"id"->"vod_id";"name"->"vod_name";"type"->"type_name";"pic"->"vod_pic";"des"->"vod_content";else->null}
+                                val field=when(parser.name){"id"->"vod_id";"name"->"vod_name";"type"->"type_name";"pic"->"vod_pic";"des"->"vod_content";"year"->"vod_year";"area"->"vod_area";"actor"->"vod_actor";"director"->"vod_director";"note"->"vod_remarks";"score"->"vod_score";else->null}
                                 if(field!=null)row.put(field,parser.nextText())
                                 else if(parser.name=="dd"){from.add(parser.getAttributeValue(null,"flag").orEmpty());urls.add(parser.nextText())}
                             }
@@ -298,7 +298,11 @@ internal object SourceCatalog{
         val list=json.optJSONArray("list")?:json.optJSONArray("items")?:JSONArray()
         if(list.length()==0)return source.copy(items=emptyList(),page=page,pageCount=page)
         val parsed=hydrate(parse(source.name,source.url,json.toString(),source.kind,source.id,response.url),access)
-        return source.copy(items=parsed.items,page=json.optInt("page",page).coerceAtLeast(1),pageCount=json.optInt("pagecount",page).coerceAtLeast(page))
+        val scoped=if(group.isBlank())parsed.items else parsed.items.map{row->
+            val kind=if(source.kind==SourceKind.Film)SourceImportRules.categoryKind(group)else row.kind
+            row.copy(category=row.category.ifBlank{group},kind=kind)
+        }
+        return source.copy(items=scoped,page=json.optInt("page",page).coerceAtLeast(1),pageCount=json.optInt("pagecount",page).coerceAtLeast(page))
     }
     private fun hydrate(source:MediaSource,access:SourceAccess=SourceAccess()):MediaSource{
         val ids=source.items.filter{it.cover.isBlank()&&it.remoteId.isNotBlank()}.map{it.remoteId}.distinct()
@@ -309,7 +313,7 @@ internal object SourceCatalog{
                 parse(source.name,source.url,cmsJson(response.text).toString(),source.kind,source.id,response.url).items
             }.getOrDefault(emptyList())
         }.associateBy{it.remoteId}
-        return source.copy(items=source.items.map{old->enriched[old.remoteId]?.let{new->old.copy(cover=new.cover.ifBlank{old.cover},description=new.description.ifBlank{old.description},category=new.category.ifBlank{old.category},episodes=new.episodes.ifEmpty{old.episodes})}?:old})
+        return source.copy(items=source.items.map{old->enriched[old.remoteId]?.let{new->old.copy(cover=new.cover.ifBlank{old.cover},description=new.description.ifBlank{old.description},category=new.category.ifBlank{old.category},episodes=new.episodes.ifEmpty{old.episodes},metadata=new.metadata.merge(old.metadata),kind=if(old.kind==SourceKind.Film&&new.kind in listOf(SourceKind.Drama,SourceKind.Video))new.kind else old.kind)}?:old})
     }
     private fun directSource(name:String,url:String,kind:SourceKind,id:String):MediaSource{
         val title=name.ifBlank{Uri.parse(url).lastPathSegment?:"网络视频"}
@@ -495,7 +499,7 @@ internal object SourceCatalog{
         }
         val remote=first(o,"vod_id")
         if(episodes.isEmpty()&&remote.isBlank())return null
-        return SourceMedia(remote.ifBlank{i.toString()},title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,channel)
+        return SourceMedia(remote.ifBlank{i.toString()},title,cover,group,first(o,"description","intro","vod_content","vod_blurb"),k,episodes,remote,channel,metadata=SourceMetadata.parse(o))
     }
     private data class EpgLogoIndex(val ids:Map<String,String>,val names:Map<String,String>){
         fun match(id:String,title:String):String=ids[id.trim().lowercase(java.util.Locale.ROOT)]
@@ -623,12 +627,12 @@ internal object SourceCatalog{
         val response=fetch(url,access=access)
         val detail=parse(source.name,source.url,cmsJson(response.text).toString(),item.kind,source.id,response.url).items.first()
         require(detail.episodes.isNotEmpty()){"接口未返回直接可播放的剧集"}
-        return detail.copy(id=item.id,remoteId=item.remoteId,cover=detail.cover.ifBlank{item.cover})
+        return detail.copy(id=item.id,remoteId=item.remoteId,cover=detail.cover.ifBlank{item.cover},metadata=detail.metadata.merge(item.metadata))
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
         sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("items",JSONArray().apply{
-            s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("episodes",JSONArray().apply{
+            s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("metadata",i.metadata.json()).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
         }))}
@@ -644,7 +648,7 @@ internal object SourceCatalog{
                 SourceMedia(i.getString("id"),i.getString("title"),i.optString("cover"),i.optString("category"),i.optString("description"),SourceKind.parse(i.optString("kind"))?:SourceKind.Video,(0 until eps.length()).map{k->
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
-                },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"))
+                },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"),SourceMetadata.parse(i.optJSONObject("metadata")))
             },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"))
         }
     }.getOrDefault(emptyList())

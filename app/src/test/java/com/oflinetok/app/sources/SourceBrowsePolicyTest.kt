@@ -1,0 +1,45 @@
+package com.oflinetok.app.sources
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class SourceBrowsePolicyTest {
+    private fun movie(title:String="示例电影",year:String="",kind:SourceKind=SourceKind.Film) =
+        SourceMedia("movie",title,kind=kind,episodes=listOf(SourceEpisode("正片",listOf(SourceLine("线路一","https://example.invalid/sample.mp4")))),metadata=SourceMetadata(year=year))
+    private fun station(id:String,state:SourceImportState=SourceImportState.Ready,items:List<SourceMedia> = listOf(movie())) =
+        MediaSource(id,id,"https://example.invalid/",SourceKind.Film,items,state=state)
+    @Test fun pendingDirectoriesNeverEnterPosterGrid(){
+        assertFalse(SourceBrowsePolicy.stationAvailable(station("pending",SourceImportState.Unsupported),SourceKind.Film))
+        assertFalse(SourceBrowsePolicy.stationAvailable(station("failed",SourceImportState.Failed),SourceKind.Film))
+        assertFalse(SourceBrowsePolicy.itemAvailable(movie(kind=SourceKind.Plugin)))
+        assertTrue(SourceBrowsePolicy.stationAvailable(station("ready"),SourceKind.Film))
+        assertFalse(SourceBrowsePolicy.stationAvailable(station("empty",items=emptyList()),SourceKind.Film))
+    }
+    @Test fun defaultAndExplicitStationSelection(){
+        val stations=listOf(station("a"),station("b"))
+        assertEquals("a",SourceBrowsePolicy.selectedStation(stations,null))
+        assertEquals("b",SourceBrowsePolicy.selectedStation(stations,"b"))
+        assertEquals("a",SourceBrowsePolicy.selectedStation(stations,"deleted"))
+        assertNull(SourceBrowsePolicy.selectedStation(stations,SourceBrowsePolicy.ALL_STATIONS))
+    }
+    @Test fun exactAlternativesRespectKindAndYear(){
+        assertTrue(SourceBrowsePolicy.sameTitle(movie("示例·电影","2026"),movie("示例 电影","2026")))
+        assertFalse(SourceBrowsePolicy.sameTitle(movie(year="2026"),movie(year="2025")))
+        assertFalse(SourceBrowsePolicy.sameTitle(movie(),movie(kind=SourceKind.Drama)))
+        assertFalse(SourceBrowsePolicy.sameTitle(movie(),movie("示例电影2")))
+    }
+    @Test fun layoutAndLineRetention(){
+        assertEquals(3,SourceBrowsePolicy.columns(393,false))
+        assertEquals(7,SourceBrowsePolicy.columns(850,true))
+        assertEquals(4,SourceBrowsePolicy.columns(500,true))
+        val episode=SourceEpisode("第二集",listOf(SourceLine("备用","https://example.invalid/a"),SourceLine("常用","https://example.invalid/b")))
+        assertEquals(1,SourceBrowsePolicy.nextLineIndex("常用",episode))
+        assertEquals(0,SourceBrowsePolicy.nextLineIndex("已失效",episode))
+    }
+    @Test fun metadataDoesNotInventScore(){
+        val meta=SourceMetadata.parse(JSONObject().put("vod_year","2026").put("vod_score","0").put("vod_actor","示例演员"))
+        assertEquals("2026",meta.year);assertEquals("",meta.score);assertEquals("示例演员",meta.actors)
+        assertEquals(meta,SourceMetadata.parse(meta.json()))
+    }
+}

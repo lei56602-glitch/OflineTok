@@ -56,14 +56,20 @@ import com.oflinetok.app.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal data class NetworkItem(val sourceId:String,val item:SourceMedia,val epg:String="",val fallbackCover:String="",val state:SourceImportState=SourceImportState.Ready,val notice:String=""){
+internal data class NetworkItem(val sourceId:String,val item:SourceMedia,val epg:String="",val fallbackCover:String="",val state:SourceImportState=SourceImportState.Ready,val notice:String="",val sourceName:String=""){
     val key get()=sourceId+":"+item.id
 }
-internal data class NetworkPlayRequest(val items:List<NetworkItem>,val start:Int=0,val episodes:Boolean=false)
+internal data class NetworkPlayRequest(val items:List<NetworkItem>,val start:Int=0,val episodes:Boolean=false,val alternatives:List<NetworkItem> = emptyList())
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite:(NetworkItem)->Unit,isFavorite:(NetworkItem)->Boolean){
+internal fun NetworkPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavorite:(NetworkItem)->Unit,isFavorite:(NetworkItem)->Boolean,onAlternative:(NetworkItem)->Unit={},alternativesLoading:Boolean=false){
+    if(request.items.getOrNull(request.start)?.item?.kind==SourceKind.Live){
+        LiveTelevisionPlayer(request,onBack,onFavorite,isFavorite);return
+    }
+    if(request.episodes){
+        VodDetailPlayer(request,onBack,onFavorite,isFavorite,onAlternative,alternativesLoading);return
+    }
     val context=LocalContext.current
     val history=remember{context.getSharedPreferences("network_history",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
@@ -199,9 +205,9 @@ private fun EpisodeSelector(count:Int,selectedPage:Int,modifier:Modifier=Modifie
 }
 
 @Composable
-private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,history:android.content.SharedPreferences,modifier:Modifier,
+internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,history:android.content.SharedPreferences,modifier:Modifier,
     onEnd:()->Unit,onRetryLine:()->Unit,onToggleLandscape:()->Unit,landscape:Boolean,
-    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit){
+    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit,embedded:Boolean=false){
     val context=LocalContext.current
     val access by produceState<SourceAccess?>(null,row.sourceId){value=withContext(Dispatchers.IO){SourceAccessStore(context).get(row.sourceId)}}
     val sourceAccess=access
@@ -305,20 +311,20 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
             Button(onClick=onRetryLine){Text("切换线路")}
         }
         AnimatedVisibility(visible=controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
-            Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.78f)))).navigationBarsPadding().padding(horizontal=12.dp,vertical=4.dp)){
+            Column(Modifier.fillMaxWidth().then(if(embedded)Modifier.background(Color.Black)else Modifier.background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.78f)))).navigationBarsPadding()).padding(horizontal=if(embedded)8.dp else 12.dp,vertical=2.dp)){
                 if(!live&&duration>0)MediaSeekControl(position,duration,{target->position=target;timeline?.seekTo(target);interactionCallback()},onScrubbingChanged={holdCallback(it)})
                 Row(verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick={playing=!playing;interactionCallback()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"播放暂停",tint=Color.White)}
+                    IconButton(onClick={playing=!playing;interactionCallback()},modifier=Modifier.size(if(embedded)38.dp else 48.dp)){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"播放暂停",tint=Color.White)}
                     Spacer(Modifier.weight(1f))
                     Box{
-                        IconButton(onClick={settings=true;interactionCallback()}){Icon(Icons.Filled.MoreVert,"更多",tint=Color.White)}
+                        IconButton(onClick={settings=true;interactionCallback()},modifier=Modifier.size(if(embedded)38.dp else 48.dp)){Icon(Icons.Filled.MoreVert,"更多",tint=Color.White)}
                         DropdownMenu(expanded=settings,onDismissRequest={settings=false}){
                             DropdownMenuItem(text={Text("播放设置 · "+profile.engine.label)},onClick={settings=false;decodeDialog=true})
                             if(!live)listOf(.5f,1f,1.5f,2f,3f).forEach{v->DropdownMenuItem(text={Text("$v 倍速")},onClick={speed=v;settings=false})}
                             listOf("原始比例","铺满","裁剪填充").forEach{v->DropdownMenuItem(text={Text(v)},onClick={aspect=v;settings=false})}
                         }
                     }
-                    IconButton(onClick=onToggleLandscape){Icon(if(landscape)Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,"横竖屏",tint=Color.White)}
+                    IconButton(onClick=onToggleLandscape,modifier=Modifier.size(if(embedded)38.dp else 48.dp)){Icon(if(landscape)Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,"全屏切换",tint=Color.White)}
                 }
             }
         }

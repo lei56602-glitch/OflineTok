@@ -49,6 +49,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,6 +108,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     var favorites by remember{mutableStateOf(prefs.getStringSet("favorites",emptySet()).orEmpty().toSet())}
     var play by remember{mutableStateOf<NetworkPlayRequest?>(null)}
     var details by remember{mutableStateOf<NetworkItem?>(null)}
+    var alternativeSearching by remember{mutableStateOf(false)}
+    var alternativeLoading by remember{mutableStateOf(false)}
     var filters by remember{mutableStateOf(false)}
     var searchOpen by remember{mutableStateOf(false)}
     var remoteRows by remember{mutableStateOf<Map<String,MediaSource>>(emptyMap())}
@@ -116,7 +123,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     }
     fun clearCinema(){
         browseEpoch++;selectedProject=null;mode=null
-        play=null;details=null;draft=null;remove=null;manage=false;filters=false;message=null
+        play=null;details=null;draft=null;remove=null;manage=false;filters=false;message=null;alternativeSearching=false;alternativeLoading=false
         search="";group="";sourceFilter=null;remoteRows=emptyMap();liveCoverFallbacks=emptyMap()
         favoritesOnly=false;pageError=null
     }
@@ -245,11 +252,14 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             }
         }
     }
-    val availableKinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->SourceProject.hasKind(s,k)}}}
-    val project=selectedProject?:SourceProject.of(mode?.takeIf{it in availableKinds}?:SourceProject.OnDemand.kinds.firstOrNull{it in availableKinds}?:availableKinds.firstOrNull()?:SourceKind.Film)
-    val kinds=project.kinds
+    val availableKinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->SourceBrowsePolicy.stationAvailable(s,k)}}}
+    val project=selectedProject?:mode?.let{SourceProject.of(it)}?:SourceProject.OnDemand
+    val kinds=project.kinds.filter{it!=SourceKind.Plugin}
     val currentKind=mode?.takeIf{it in kinds}?:availableKinds.firstOrNull{it in kinds}?:kinds.first()
-    val activeSources=remember(visibleSources,currentKind,sourceFilter){visibleSources.filter{s->(sourceFilter==null||sourceFilter==s.id)&&SourceProject.hasKind(s,currentKind)}}
+    val stations=remember(visibleSources,currentKind){visibleSources.filter{SourceBrowsePolicy.stationAvailable(it,currentKind)}}
+    val effectiveSource=SourceBrowsePolicy.selectedStation(stations,sourceFilter)
+    val activeSources=remember(stations,effectiveSource){stations.filter{effectiveSource==null||it.id==effectiveSource}}
+    val unavailableCount=remember(visibleSources,project){visibleSources.count{s->s.state!=SourceImportState.Ready&&project.kinds.any{SourceProject.hasKind(s,it)}}}
     fun switchProject(next:SourceProject){
         if(project==next)return
         browseEpoch++;selectedProject=next
@@ -275,8 +285,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }
     }
     val categoryItems=remember(activeSources,remoteRows,currentKind,liveCoverFallbacks){
-        activeSources.flatMap{s->(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}.map{
-            NetworkItem(s.id,it,s.epg,liveCoverFallbacks[s.id]?.get(it.id).orEmpty(),s.state,s.notice)
+        activeSources.flatMap{s->(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind&&SourceBrowsePolicy.itemAvailable(it)}.map{
+            NetworkItem(s.id,it,s.epg,liveCoverFallbacks[s.id]?.get(it.id).orEmpty(),s.state,s.notice,s.name)
         }}
     }
     val groups=remember(activeSources,remoteRows,currentKind){
@@ -292,7 +302,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }
     }
     val shown=remember(categoryItems,group,search,favoritesOnly,favorites,remoteRows){
-        categoryItems.filter{(group.isBlank()||it.item.category==group)&&it.item.title.contains(search.trim(),true)&&(!favoritesOnly||it.key in favorites)}
+        categoryItems.filter{row->(group.isBlank()||row.item.category==group||(remoteRows.containsKey(row.sourceId)&&activeSources.any{it.id==row.sourceId&&it.cms&&group in it.categories}))&&row.item.title.contains(search.trim(),true)&&(!favoritesOnly||row.key in favorites)}
     }
     val pageScope=remember(activeSources,project,currentKind,revealHidden,group,search){Any()}
     var pagingRequest by remember(pageScope){mutableIntStateOf(0)}
@@ -303,7 +313,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         pageBusy=true
         try{
             val rows=withContext(Dispatchers.IO){
-                activeSources.filter{it.cms}.mapNotNull{s->
+                activeSources.filter{it.cms&&(group.isBlank()||group in it.categories||search.isNotBlank())}.mapNotNull{s->
                     runCatching{SourceCatalog.page(s,1,group,search.trim(),accessStore.get(s.id))}.getOrNull()?.let{s.id to it}
                 }.toMap()
             }
@@ -316,7 +326,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         try{
             val snapshot=remoteRows
             val result=withContext(Dispatchers.IO){
-                activeSources.filter{it.cms}.mapNotNull{s->
+                activeSources.filter{it.cms&&(group.isBlank()||group in it.categories||search.isNotBlank())}.mapNotNull{s->
                     val current=snapshot[s.id]?:s
                     if(current.page>=current.pageCount)null else {
                         val next=SourceCatalog.page(s,current.page+1,group,search.trim(),accessStore.get(s.id))
@@ -327,7 +337,10 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             remoteRows=snapshot+result
         }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){pageError=e.localizedMessage?:"下一页加载失败"}finally{pageBusy=false}
     }
-    val hasNext=activeSources.any{s->s.cms&&(remoteRows[s.id]?:s).let{it.page<it.pageCount}}
+    val hasNext=activeSources.any{s->s.cms&&(group.isBlank()||group in s.categories||search.isNotBlank())&&(remoteRows[s.id]?:s).let{it.page<it.pageCount}}
+    fun localAlternatives(row:NetworkItem):List<NetworkItem> = visibleSources.filter{s->s.id!=row.sourceId&&SourceBrowsePolicy.stationAvailable(s,row.item.kind)}.mapNotNull{s->
+        s.items.firstOrNull{SourceBrowsePolicy.itemAvailable(it)&&SourceBrowsePolicy.sameTitle(row.item,it)}?.let{NetworkItem(s.id,it,s.epg,state=s.state,sourceName=s.name)}
+    }
     fun open(item:NetworkItem){
         if(busy||!SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden))return
         if(item.state==SourceImportState.Unsupported||item.state==SourceImportState.Failed){message=item.notice.ifBlank{item.item.description};return}
@@ -348,105 +361,156 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item,accessStore.get(source.id))}}
                 busy=false
                 if(requestEpoch==browseEpoch&&SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden)){
-                    resolved.onSuccess{if(item.item.kind==SourceKind.Video)play=NetworkPlayRequest(listOf(item.copy(item=it)))else details=item.copy(item=it)}.onFailure{message=SourceImportErrors.message(it)}
+                    resolved.onSuccess{resolvedItem->
+                        val row=item.copy(item=resolvedItem,sourceName=source.name)
+                        play=if(item.item.kind==SourceKind.Video)NetworkPlayRequest(listOf(row))else NetworkPlayRequest(listOf(row),episodes=true,alternatives=localAlternatives(row))
+                    }.onFailure{message=SourceImportErrors.message(it)}
                 }
             }
         }else{
-            val playable=shown.filter{it.item.episodes.isNotEmpty()}
+            val playable=(if(item.item.kind==SourceKind.Live)categoryItems else shown).filter{it.item.episodes.any{ep->ep.lines.isNotEmpty()}}
             val index=playable.indexOfFirst{it.key==item.key}
             if(index>=0)play=NetworkPlayRequest(playable,index)else message="没有可播放地址"
         }
     }
-    if(play!=null){
-        NetworkPlayer(play!!,onBack={play=null},onFavorite=::favorite,isFavorite={it.key in favorites});return
+    val playingKey=play?.takeIf{it.episodes}?.items?.firstOrNull()?.key
+    LaunchedEffect(playingKey,revealHidden){
+        if(playingKey==null){alternativeSearching=false;return@LaunchedEffect}
+        val original=play?.items?.firstOrNull()?:return@LaunchedEffect
+        val cached=localAlternatives(original)
+        val remote=visibleSources.filter{s->s.id!=original.sourceId&&s.cms&&SourceBrowsePolicy.stationAvailable(s,original.item.kind)&&cached.none{it.sourceId==s.id}}.take(6)
+        if(remote.isEmpty())return@LaunchedEffect
+        alternativeSearching=true
+        try{
+            val found=withContext(Dispatchers.IO){
+                remote.chunked(3).flatMap{batch->coroutineScope{
+                    batch.map{s->async{
+                        runCatching{SourceCatalog.page(s,1,"",original.item.title,accessStore.get(s.id)).items.firstOrNull{SourceBrowsePolicy.sameTitle(original.item,it)&&SourceBrowsePolicy.itemAvailable(it)}
+                            ?.let{NetworkItem(s.id,it,s.epg,state=s.state,sourceName=s.name)}}.getOrNull()
+                    }}.awaitAll().filterNotNull()
+                }}
+            }
+            if(play?.items?.firstOrNull()?.key==playingKey&&SourceVisibility.belongs(original.sourceId,hiddenIds,revealHidden)){
+                play=play?.copy(alternatives=(cached+found).filter{SourceVisibility.belongs(it.sourceId,hiddenIds,revealHidden)}.distinctBy{it.sourceId})
+            }
+        }finally{alternativeSearching=false}
     }
+    fun openAlternative(alternative:NetworkItem){
+        if(alternativeLoading||!SourceVisibility.belongs(alternative.sourceId,hiddenIds,revealHidden))return
+        val current=play?.items?.firstOrNull()?.key?:return
+        val source=visibleSources.firstOrNull{it.id==alternative.sourceId}?:return
+        val epoch=browseEpoch
+        alternativeLoading=true
+        scope.launch{
+            val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,alternative.item,accessStore.get(source.id))}}
+            alternativeLoading=false
+            if(epoch==browseEpoch&&play?.items?.firstOrNull()?.key==current&&SourceVisibility.belongs(source.id,hiddenIds,revealHidden)){
+                resolved.onSuccess{item->val row=alternative.copy(item=item,sourceName=source.name);play=NetworkPlayRequest(listOf(row),episodes=true,alternatives=localAlternatives(row))}
+                    .onFailure{message=SourceImportErrors.message(it)}
+            }
+        }
+    }
+    if(play!=null){
+        NetworkPlayer(play!!,onBack={play=null;message=null;alternativeLoading=false},onFavorite=::favorite,isFavorite={it.key in favorites},onAlternative=::openAlternative,alternativesLoading=alternativeSearching||alternativeLoading)
+        message?.let{AlertDialog(onDismissRequest={message=null},title={Text("播放源")},text={Text(it)},confirmButton={TextButton(onClick={message=null}){Text("确定")}})}
+        return
+    }
+    val configuration=LocalConfiguration.current
+    val wide=configuration.orientation==Configuration.ORIENTATION_LANDSCAPE&&configuration.screenWidthDp>=500
     Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Text("播放源",color=Color.White,fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-            TextButton(onClick={manage=true},enabled=loaded){Icon(Icons.Filled.Settings,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("管理",color=MediaAccent)}
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            MediaSearch(search,{search=it},Modifier.weight(1f),when(project){SourceProject.OnDemand->"搜索影视、短剧或视频";SourceProject.Live->"搜索频道";SourceProject.Other->"搜索其他来源"})
-            MediaRoundAction(Icons.Filled.Star,"收藏",{favoritesOnly=!favoritesOnly},active=favoritesOnly)
-        }
-        TabRow(selectedTabIndex=if(revealHidden)1 else 0,containerColor=MediaBackground,contentColor=MediaAccent){
-            Tab(selected=!revealHidden,onClick={if(revealHidden)lockHidden()else cancelPrivateAuth()},text={Text("公开影院")})
-            Tab(selected=revealHidden,onClick=::toggleHidden,enabled=loaded,text={
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                    Text("私人影院");Icon(Icons.Filled.Lock,"私人影院",modifier=Modifier.size(14.dp))
-                }
-            })
-        }
-        if(loaded){
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=9.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                SourceProjectEntry("影视点播",Icons.Filled.Movie,project==SourceProject.OnDemand,Modifier.weight(1f)){switchProject(SourceProject.OnDemand)}
-                SourceProjectEntry("电视直播",Icons.Filled.LiveTv,project==SourceProject.Live,Modifier.weight(1f)){switchProject(SourceProject.Live)}
+        if(wide){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                Text("播放源",color=Color.White,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
+                SourceCinemaTabs(revealHidden,loaded,Modifier.weight(1f),{if(revealHidden)lockHidden()else cancelPrivateAuth()},::toggleHidden)
+                SourceProjectTabs(project,availableKinds.any{it in SourceProject.Other.kinds},Modifier.weight(1f),::switchProject)
+                IconButton(onClick={searchOpen=!searchOpen;if(!searchOpen)search=""},modifier=Modifier.size(38.dp)){Icon(Icons.Filled.Search,"搜索",tint=MediaAccent)}
+                IconButton(onClick={manage=true},enabled=loaded,modifier=Modifier.size(38.dp)){Icon(Icons.Filled.Settings,"管理",tint=MediaAccent)}
             }
-            if(availableKinds.any{it in SourceProject.Other.kinds}){
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.End){
-                    TextButton(onClick={switchProject(SourceProject.Other)}){Icon(Icons.Filled.Extension,null,modifier=Modifier.size(17.dp));Spacer(Modifier.width(5.dp));Text("其他来源",color=if(project==SourceProject.Other)MediaAccent else MediaMuted)}
-                }
+        }else{
+            Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("播放源",color=Color.White,fontSize=26.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                IconButton(onClick={searchOpen=!searchOpen;if(!searchOpen)search=""}){Icon(Icons.Filled.Search,"搜索",tint=if(searchOpen)MediaAccent else Color.White)}
+                TextButton(onClick={manage=true},enabled=loaded){Icon(Icons.Filled.Settings,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(5.dp));Text("管理",color=MediaAccent)}
+            }
+            SourceCinemaTabs(revealHidden,loaded,Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=3.dp),{if(revealHidden)lockHidden()else cancelPrivateAuth()},::toggleHidden)
+            SourceProjectTabs(project,availableKinds.any{it in SourceProject.Other.kinds},Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=3.dp),::switchProject)
+        }
+        AnimatedVisibility(visible=searchOpen){
+            Box(Modifier.padding(horizontal=14.dp,vertical=4.dp)){
+                MediaSearch(search,{search=it},Modifier.fillMaxWidth(),when(project){SourceProject.OnDemand->"搜索影视、短剧或视频";SourceProject.Live->"搜索频道";SourceProject.Other->"搜索其他来源"})
             }
         }
-        if(!loaded){
-            Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
-        }else if(visibleSources.isEmpty()&&!revealHidden){
-            Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                Spacer(Modifier.height(20.dp))
-                SourceImportEntry(Modifier.fillMaxWidth(),busy,{draft=SourceDraft()},{picker.launch(arrayOf("*/*"))})
+        if(loaded&&stations.isNotEmpty()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                Box(Modifier.weight(1f)){
+                    Row(Modifier.fillMaxWidth().height(43.dp).clip(RoundedCornerShape(12.dp)).background(MediaSurface).clickable{filters=true}.padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                        Text("当前站源",color=MediaMuted,style=MaterialTheme.typography.labelMedium,maxLines=1)
+                        Text(stations.firstOrNull{it.id==effectiveSource}?.name?:"全部站源",color=Color.White,modifier=Modifier.weight(1f),fontWeight=FontWeight.Medium,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyMedium)
+                        Icon(Icons.Filled.KeyboardArrowDown,"切换站源",tint=MediaAccent)
+                    }
+                    DropdownMenu(expanded=filters,onDismissRequest={filters=false},modifier=Modifier.heightIn(max=400.dp)){
+                        DropdownMenuItem(text={Text("全部站源")},leadingIcon={Icon(if(effectiveSource==null)Icons.Filled.CheckCircle else Icons.Filled.Dns,null,tint=MediaAccent)},onClick={sourceFilter=SourceBrowsePolicy.ALL_STATIONS;filters=false;group="";remoteRows=emptyMap();browseEpoch++})
+                        stations.forEach{s->DropdownMenuItem(text={Text(s.name,maxLines=2)},leadingIcon={Icon(if(effectiveSource==s.id)Icons.Filled.CheckCircle else Icons.Filled.Dns,null,tint=MediaAccent)},onClick={sourceFilter=s.id;filters=false;group="";remoteRows=emptyMap();browseEpoch++})}
+                    }
+                }
+                Box(Modifier.height(43.dp).clip(RoundedCornerShape(12.dp)).background(if(favoritesOnly)Color(0xFF294651)else MediaSurface).clickable{favoritesOnly=!favoritesOnly}.padding(horizontal=11.dp),contentAlignment=Alignment.Center){
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
+                        Icon(if(favoritesOnly)Icons.Filled.Star else Icons.Filled.StarBorder,"收藏",tint=if(favoritesOnly)MediaAccent else Color.White,modifier=Modifier.size(20.dp));Text("收藏",color=if(favoritesOnly)MediaAccent else Color.White,style=MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+        if(loaded&&project!=SourceProject.Live){
+            LazyRow(contentPadding=PaddingValues(horizontal=12.dp,vertical=2.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                items(kinds){k->SourceCompactChip(if(k==SourceKind.Film)"影视"else k.label,currentKind==k){switchKind(k)}}
+            }
+        }
+        if(loaded&&stations.isNotEmpty()){
+            LazyRow(contentPadding=PaddingValues(horizontal=12.dp,vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                item{SourceCategoryTab(if(currentKind==SourceKind.Film)"推荐"else"全部",group.isBlank()){group=""}}
+                items(groups.filter{it!="待适配"&&it!="接口不可用"}){g->SourceCategoryTab(g,group==g){group=g}}
             }
         }
         if(busy||pageBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
-        if(visibleSources.isEmpty()){
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                if(loaded)Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Filled.LiveTv,null,tint=MediaMuted,modifier=Modifier.size(54.dp));Spacer(Modifier.height(8.dp));Text("暂无播放源",color=MediaMuted)}
+        if(!loaded){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
+        }else if(stations.isEmpty()){
+            Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal=24.dp),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
+                Icon(if(project==SourceProject.Live)Icons.Filled.LiveTv else Icons.Filled.Movie,null,tint=MediaMuted,modifier=Modifier.size(48.dp))
+                Spacer(Modifier.height(12.dp))
+                Text(if(project==SourceProject.Live)"暂无可用直播频道"else if(project==SourceProject.Other)"暂无可用媒体库或网页"else"暂无可用影视目录",color=Color.White,style=MaterialTheme.typography.titleMedium)
+                if(unavailableCount>0)Text("有 "+unavailableCount+" 个未适配或不可用站源，已保留在管理中。",color=MediaMuted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(top=8.dp))
+                Spacer(Modifier.height(18.dp))
+                if(visibleSources.isEmpty()&&!revealHidden)SourceImportEntry(Modifier.fillMaxWidth(),busy,{draft=SourceDraft()},{picker.launch(arrayOf("*/*"))})
+                else FilledTonalButton(onClick={manage=true},colors=ButtonDefaults.filledTonalButtonColors(containerColor=MediaSurface,contentColor=MediaAccent)){Text("管理播放源")}
             }
-        }else{
-            if(project!=SourceProject.Live){
-                LazyRow(contentPadding=PaddingValues(horizontal=12.dp,vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    items(kinds){k->SourcePill(if(k==SourceKind.Film)"影视"else k.label,currentKind==k){switchKind(k)}}
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                LazyRow(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(vertical=5.dp)){
-                    item{SourcePill("全部",group.isBlank()){group=""}}
-                    items(groups){g->SourcePill(g,group==g){group=g}}
-                }
-                Box{
-                    MediaRoundAction(Icons.Filled.FilterList,"筛选来源",{filters=true},active=sourceFilter!=null)
-                    DropdownMenu(expanded=filters,onDismissRequest={filters=false}){
-                        DropdownMenuItem(text={Text("全部来源")},onClick={sourceFilter=null;filters=false;group=""})
-                        visibleSources.filter{s->SourceProject.hasKind(s,currentKind)}.forEach{s->DropdownMenuItem(text={Text(s.name)},onClick={sourceFilter=s.id;filters=false;group=""})}
+        }else if(shown.isEmpty()&&!hasNext){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy||busy)"正在加载"else"当前站源没有匹配内容",color=MediaMuted)}
+        }else key(revealHidden,project,currentKind,group,search,effectiveSource){
+            val scrollKey="grid:"+revealHidden+":"+currentKind.name+":"+effectiveSource.orEmpty()
+            val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt(scrollKey,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
+            DisposableEffect(state,scrollKey){onDispose{prefs.edit().putInt(scrollKey,state.firstVisibleItemIndex).apply()}}
+            val columns=SourceBrowsePolicy.columns(configuration.screenWidthDp,wide)
+            LazyVerticalGrid(columns=GridCells.Fixed(columns),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(horizontal=12.dp,vertical=8.dp),
+                horizontalArrangement=Arrangement.spacedBy(9.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+                items(shown,key={it.key}){item->SourceCard(item,item.key in favorites){open(item)}}
+                if(hasNext||pageError!=null)item(span={GridItemSpan(maxLineSpan)}){
+                    TextButton(onClick={if(!pageBusy)pagingRequest++},enabled=!pageBusy,modifier=Modifier.fillMaxWidth()){
+                        Text(if(pageBusy)"正在加载"else if(pageError!=null)"加载失败，重试"else"加载更多")
                     }
                 }
             }
-            if(shown.isEmpty()&&!hasNext)Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy)"正在加载"else if(activeSources.isEmpty())when(project){SourceProject.Live->"暂无直播源";SourceProject.OnDemand->"暂无${currentKind.label}源";SourceProject.Other->"暂无其他来源"}else"没有匹配内容",color=MediaMuted)}
-            else key(revealHidden,project,currentKind,group,search,sourceFilter){
-                val scrollKey="grid:"+revealHidden+":"+currentKind.name
-                val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt(scrollKey,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
-                DisposableEffect(state,scrollKey){onDispose{prefs.edit().putInt(scrollKey,state.firstVisibleItemIndex).apply()}}
-                LazyVerticalGrid(columns=GridCells.Adaptive(if(currentKind==SourceKind.Live)112.dp else if(currentKind==SourceKind.Plugin||currentKind==SourceKind.Web)145.dp else 104.dp),state=state,modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(10.dp),
-                    horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    items(shown,key={it.key}){item->SourceCard(item,item.key in favorites){open(item)}}
-                    if(hasNext||pageError!=null)item(span={GridItemSpan(maxLineSpan)}){
-                        TextButton(onClick={if(!pageBusy)pagingRequest++},enabled=!pageBusy,modifier=Modifier.fillMaxWidth()){
-                            Text(if(pageBusy)"正在加载"else if(pageError!=null)"加载失败，重试"else"加载更多")
-                        }
-                    }
+            LaunchedEffect(state,shown){
+                snapshotFlow{state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}.distinctUntilChanged().collectLatest{last->
+                    val upcoming=shown.drop((last+1).coerceAtLeast(0)).take(12)
+                    // Authorized covers use the source-scoped fetcher on demand, never the public cache.
+                    val public=withContext(Dispatchers.IO){upcoming.filter{row->val url=row.item.cover.ifBlank{row.fallbackCover};accessStore.get(row.sourceId).headers(url).isEmpty()}.map{it.item.cover.ifBlank{it.fallbackCover}}}
+                    CoverPrefetcher.prefetch(context,public)
                 }
-                LaunchedEffect(state,shown){
-                    snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-                        .distinctUntilChanged().collectLatest { last ->
-                            val upcoming=shown.drop((last+1).coerceAtLeast(0)).take(18)
-                            CoverPrefetcher.prefetch(context,upcoming.map{it.item.cover.ifBlank{it.fallbackCover}})
-                        }
-                }
-                LaunchedEffect(state,shown.size,hasNext,pageBusy,pageError){
-                    if(hasNext&&!pageBusy&&pageError==null&&shown.isNotEmpty()){
-                        snapshotFlow{state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}.distinctUntilChanged().collectLatest{last->
-                            if(last>=shown.size-4){pagingRequest++}
-                        }
-                    }
+            }
+            LaunchedEffect(state,shown.size,hasNext,pageBusy,pageError){
+                if(hasNext&&!pageBusy&&pageError==null&&shown.isNotEmpty()){
+                    snapshotFlow{state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}.distinctUntilChanged().collectLatest{last->if(last>=shown.size-4)pagingRequest++}
                 }
             }
         }
@@ -601,7 +665,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     val hidden=s.id in hiddenIds
                     var actions by remember(s.id){mutableStateOf(false)}
                     ListItem(headlineContent={Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                        supportingContent={Text((if(hidden)"私人 · "else"")+s.items.size.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、"))},
+                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when(s.state){SourceImportState.Unsupported->"待适配";SourceImportState.Failed->"接口不可用";SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.state!=SourceImportState.Ready&&s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
                         leadingContent={Icon(if(hidden)Icons.Filled.Lock else Icons.Filled.Dns,null,tint=MediaAccent)},
                         trailingContent={Box{
                             IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}
@@ -618,40 +682,46 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }
     }
     remove?.let{s->AlertDialog(onDismissRequest={remove=null},title={Text("删除播放源？")},text={Text(s.name)},confirmButton={TextButton(onClick={remove=null;persist(sources.filterNot{it.id==s.id});sourceFilter=null;group=""}){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton(onClick={remove=null}){Text("取消")}})}
-    details?.let{row->
-        val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
-        ModalBottomSheet(onDismissRequest={details=null},sheetState=sheet,containerColor=MediaSurface){
-            Column(Modifier.fillMaxWidth().padding(horizontal=18.dp).navigationBarsPadding().padding(bottom=16.dp)){
-                Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                    Box(Modifier.width(100.dp).aspectRatio(2f/3f).clip(RoundedCornerShape(12.dp)).background(MediaBackground),contentAlignment=Alignment.Center){
-                        SourceCover(row.item,row.fallbackCover,Modifier.fillMaxSize(),sourceId=row.sourceId)
-                    }
-                    Column(Modifier.weight(1f)){
-                        Text(row.item.title,color=Color.White,style=MaterialTheme.typography.titleLarge)
-                        Text(row.item.category,color=MediaMuted)
-                        Text("全 "+row.item.episodes.size+" 集",color=MediaMuted)
-                        IconButton(onClick={favorite(row)}){Icon(if(row.key in favorites)Icons.Filled.Star else Icons.Filled.StarBorder,"收藏",tint=MediaAccent)}
-                    }
-                }
-                if(row.item.description.isNotBlank())Text(android.text.Html.fromHtml(row.item.description,android.text.Html.FROM_HTML_MODE_LEGACY).toString(),modifier=Modifier.padding(vertical=12.dp),color=Color(0xFFCCD2D9),maxLines=5,overflow=TextOverflow.Ellipsis)
-                Button(enabled=row.item.episodes.isNotEmpty(),onClick={details=null;play=NetworkPlayRequest(listOf(row),episodes=true)},modifier=Modifier.fillMaxWidth().height(52.dp)){
-                    Icon(Icons.Filled.PlayArrow,null);Text("播放 / 继续观看")
-                }
-            }
-        }
-    }
     message?.let{AlertDialog(onDismissRequest={message=null},title={Text("播放源")},text={Text(it)},confirmButton={TextButton(onClick={message=null}){Text("确定")}})}
 }
 
 @Composable
-private fun SourceProjectEntry(title:String,icon:ImageVector,selected:Boolean,modifier:Modifier,onClick:()->Unit){
-    val background by animateColorAsState(if(selected)Color(0xFF294651)else MediaSurface,label="sourceProject")
-    val tint by animateColorAsState(if(selected)MediaAccent else Color(0xFFD7DCE2),label="sourceProjectTint")
-    Column(modifier.height(70.dp).clip(RoundedCornerShape(16.dp)).background(background).clickable(onClick=onClick),
-        verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){
-        Icon(icon,null,tint=tint,modifier=Modifier.size(23.dp))
-        Spacer(Modifier.height(5.dp))
-        Text(title,color=tint,style=MaterialTheme.typography.labelLarge)
+private fun SourceCompactChip(label:String,selected:Boolean,onClick:()->Unit){
+    Box(Modifier.clip(RoundedCornerShape(9.dp)).background(if(selected)Color(0xFF294651)else MediaSurface).clickable(onClick=onClick).padding(horizontal=13.dp,vertical=8.dp),contentAlignment=Alignment.Center){
+        Text(label,color=if(selected)MediaAccent else Color(0xFFD7DCE2),fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,style=MaterialTheme.typography.labelMedium,maxLines=1)
+    }
+}
+@Composable
+private fun SourceCategoryTab(label:String,selected:Boolean,onClick:()->Unit){
+    Column(Modifier.clickable(onClick=onClick).padding(horizontal=10.dp,vertical=5.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(5.dp)){
+        Text(label,color=if(selected)MediaAccent else Color(0xFFD7DCE2),style=MaterialTheme.typography.titleSmall,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,maxLines=1)
+        Box(Modifier.width(24.dp).height(2.dp).clip(CircleShape).background(if(selected)MediaAccent else Color.Transparent))
+    }
+}
+@Composable
+private fun SourceCinemaTabs(privateSelected:Boolean,enabled:Boolean,modifier:Modifier,onPublic:()->Unit,onPrivate:()->Unit){
+    Row(modifier.height(40.dp).clip(RoundedCornerShape(12.dp)).background(MediaSurface).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(3.dp)){
+        listOf(false,true).forEach{privateTab->
+            val selected=privateSelected==privateTab
+            Row(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(9.dp)).background(if(selected)MediaAccent else Color.Transparent).clickable(enabled=!privateTab||enabled,onClick=if(privateTab)onPrivate else onPublic),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center){
+                val tint=if(selected)Color(0xFF11252D)else Color(0xFFD7DCE2)
+                Text(if(privateTab)"私人影院"else"公开影院",color=tint,fontWeight=FontWeight.Medium,style=MaterialTheme.typography.labelLarge,maxLines=1)
+                if(privateTab){Spacer(Modifier.width(4.dp));Icon(Icons.Filled.Lock,null,tint=tint,modifier=Modifier.size(12.dp))}
+            }
+        }
+    }
+}
+@Composable
+private fun SourceProjectTabs(project:SourceProject,showOther:Boolean,modifier:Modifier,onSelect:(SourceProject)->Unit){
+    val entries=if(showOther||project==SourceProject.Other)SourceProject.entries else listOf(SourceProject.OnDemand,SourceProject.Live)
+    Row(modifier.height(37.dp),horizontalArrangement=Arrangement.spacedBy(5.dp)){
+        entries.forEach{entry->
+            val selected=entry==project
+            Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(if(selected)Color(0xFF294651)else MediaSurface).clickable{onSelect(entry)},contentAlignment=Alignment.Center){
+                Text(when(entry){SourceProject.OnDemand->"影视点播";SourceProject.Live->"电视直播";SourceProject.Other->"其他来源"},color=if(selected)MediaAccent else Color(0xFFD7DCE2),style=MaterialTheme.typography.labelLarge,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,maxLines=1)
+            }
+        }
     }
 }
 @Composable
@@ -714,8 +784,8 @@ private fun SourceCard(row:NetworkItem,favorite:Boolean,onClick:()->Unit){
             SourceCover(item,row.fallbackCover,Modifier.fillMaxSize(),sourceId=row.sourceId)
             if(live)Box(Modifier.align(Alignment.TopStart).padding(5.dp).background(Color(0xFFD43F4A),RoundedCornerShape(6.dp)).padding(horizontal=5.dp,vertical=2.dp)){Text("直播",color=Color.White,style=MaterialTheme.typography.labelSmall)}
             if(favorite)Icon(Icons.Filled.Star,null,tint=MediaAccent,modifier=Modifier.align(Alignment.TopEnd).padding(6.dp).size(19.dp))
-            if(!live&&item.episodes.size>1)Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color.Black.copy(alpha=.65f),RoundedCornerShape(6.dp)).padding(5.dp)){Text(item.episodes.size.toString()+"集",color=Color.White,style=MaterialTheme.typography.labelSmall)}
+            
         }
-        Text(item.title,modifier=Modifier.padding(horizontal=3.dp,vertical=5.dp),color=Color(0xFFF2F5F9),style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Text(item.title,modifier=Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=5.dp),color=Color(0xFFF2F5F9),style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
