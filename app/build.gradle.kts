@@ -100,6 +100,8 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.7.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+    // Explicit silent SLF4J binding required by jcifs-ng and R8; never log server credentials.
+    implementation("org.slf4j:slf4j-nop:1.7.36")
     implementation("androidx.media3:media3-ui:1.7.1")
     implementation("org.videolan.android:libvlc-all:3.7.0")
 

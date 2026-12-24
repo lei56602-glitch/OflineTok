@@ -67,6 +67,23 @@ class LibraryCatalogTest{
         assertFalse(stream.contains(access.password))
         assertEquals("https://example.com/live/user/private-password/42.ts",XtreamCatalog.playback(stream,access))
     }
+    @Test fun dlnaExplicitServiceListsVideo(){
+        val description="""<root xmlns="urn:schemas-upnp-org:device-1-0"><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:ContentDirectory:1</serviceType><controlURL>/control</controlURL></service></serviceList></device></root>"""
+        val response="""<Envelope><Body><BrowseResponse><Result>&lt;DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/"&gt;&lt;item id="1"&gt;&lt;dc:title&gt;示例&lt;/dc:title&gt;&lt;upnp:class&gt;object.item.videoItem&lt;/upnp:class&gt;&lt;res protocolInfo="http-get:*:video/mp4:*"&gt;http://example.com/video.mp4&lt;/res&gt;&lt;/item&gt;&lt;/DIDL-Lite&gt;</Result><NumberReturned>1</NumberReturned><TotalMatches>1</TotalMatches></BrowseResponse></Body></Envelope>"""
+        val rows=LibraryCatalog.dlna("http://example.com/description.xml",{description}){url,action,body->
+            assertEquals("http://example.com/control",url)
+            assertTrue(action.endsWith("#Browse"))
+            assertTrue(body.contains("BrowseDirectChildren"))
+            response
+        }
+        assertEquals("http://example.com/video.mp4",rows.single().episodes.single().lines.single().url)
+    }
+    @Test fun lanHttpRequiresExplicitOptIn(){
+        val a=SourceAccess(token="test").configured("jellyfin+http://192.168.1.5/")
+        assertTrue(a.headers("http://192.168.1.5/Items").isEmpty())
+        assertEquals("test",a.copy(allowLanHttp=true).headers("http://192.168.1.5/Items")["X-Emby-Token"])
+        assertTrue(a.copy(allowLanHttp=true).headers("http://192.168.1.6/Items").isEmpty())
+    }
     @Test fun smbIsBoundToSelectedShare(){
         assertTrue(SmbConnector.allowed("smb://example.com/share/","smb://example.com/share/clip.mp4"))
         assertFalse(SmbConnector.allowed("smb://example.com/share/","smb://example.com/other/clip.mp4"))
