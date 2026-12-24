@@ -1,0 +1,62 @@
+package com.oflinetok.app.sources
+
+import org.json.JSONObject
+
+internal enum class SourceImportState{ Ready, Unverified, Unsupported, Failed }
+internal data class SourceImportInfo(val kind:SourceKind,val state:SourceImportState,val count:Int=1)
+internal class PreparedSource(val rows:List<SourceImportInfo>,val complete:()->List<MediaSource>){
+    companion object{
+        fun from(sources:List<MediaSource>,verified:Boolean=true)=PreparedSource(sources.flatMap{s->
+            val kinds=s.items.map{it.kind}.distinct().ifEmpty{listOf(s.kind?:SourceKind.Video)}
+            kinds.map{SourceImportInfo(it,if(!verified&&s.state==SourceImportState.Ready)SourceImportState.Unverified else s.state)}
+        }){sources}
+    }
+}
+internal object SourceImportRules{
+    val librarySchemes=setOf("smb","nfs","webdav","webdavs","dlna","upnp","plex","jellyfin","emby")
+    val pendingStreamSchemes=setOf("udp","rtp","srt","webrtc","rist")
+    fun categoryKind(name:String):SourceKind = when{
+        name.contains("短剧")||name.contains("shortdrama",true)||name.contains("short drama",true)->SourceKind.Drama
+        name.contains("短视频")||name.contains("shortvideo",true)||name.contains("short video",true)->SourceKind.Video
+        else->SourceKind.Film
+    }
+    fun siteKind(site:JSONObject):SourceKind{
+        val declared=SourceKind.parse(site.optString("kind"))
+        if(declared in listOf(SourceKind.Film,SourceKind.Video,SourceKind.Drama,SourceKind.Library))return requireNotNull(declared)
+        val text=(site.optString("name")+" "+site.optString("key")).lowercase()
+        return when{
+            text.contains("短剧")||text.contains("shortdrama")||text.contains("short drama")->SourceKind.Drama
+            text.contains("短视频")||text.contains("shortvideo")||text.contains("short video")->SourceKind.Video
+            text.contains("媒体库")||text.contains("jellyfin")||text.contains("webdav")||text.contains("emby")||text.contains("plex")->SourceKind.Library
+            else->SourceKind.Film
+        }
+    }
+    fun siteEndpoint(site:JSONObject):String?{
+        val api=site.optString("api").trim()
+        val type=site.optInt("type",-1)
+        fun supported(s:String)=s.isNotBlank()&&!s.startsWith("csp_",true)&&!SourceFormat.byName(s).executable&&
+            (s.startsWith("https://",true)||s.startsWith("http://",true)||s.startsWith("/")||s.startsWith("./"))
+        if(type in setOf(-1,0,1)&&supported(api))return api
+        val ext=site.optJSONObject("ext")
+        if(ext!=null&&ext.optString("format").lowercase() in setOf("cms","cms_json","cms_xml","playlist","m3u","media_json")){
+            return ext.optString("api").ifBlank{ext.optString("url")}.trim().takeIf(::supported)
+        }
+        // HTTP data-only API may be probed as CMS; executable names and csp identifiers never qualify.
+        if(type in setOf(2,3,4)&&supported(api))return api
+        return null
+    }
+    fun inspect(root:JSONObject):List<SourceImportInfo>{
+        val sites=root.optJSONArray("sites")
+        val lives=root.optJSONArray("lives")
+        val result=mutableListOf<SourceImportInfo>()
+        if(sites!=null)for(i in 0 until minOf(sites.length(),100)){
+            val site=sites.optJSONObject(i)?:continue
+            result.add(SourceImportInfo(siteKind(site),if(siteEndpoint(site)==null)SourceImportState.Unsupported else SourceImportState.Unverified))
+        }
+        if(lives!=null)for(i in 0 until minOf(lives.length(),100)){
+            val live=lives.optJSONObject(i)?:continue
+            result.add(SourceImportInfo(SourceKind.Live,if(live.optString("url").isBlank())SourceImportState.Failed else SourceImportState.Unverified))
+        }
+        return result
+    }
+}

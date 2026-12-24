@@ -11,12 +11,12 @@ import java.net.URL
 import java.util.UUID
 
 internal enum class SourceKind(val label:String){
-    Video("网络视频"),Live("电视直播"),Film("影视点播"),Drama("短剧"),Web("网页链接"),Plugin("插件管理");
+    Video("短视频"),Live("电视直播"),Film("影视点播"),Drama("短剧"),Library("网络媒体库"),Web("外部网页"),Plugin("插件管理");
     companion object{
         fun parse(s:String?):SourceKind?=entries.firstOrNull{it.name.equals(s,true)||it.label==s}
             ?:when(s?.lowercase()){
                 "iptv","tv","直播","电视"->Live;"movie","vod","series","电影","电视剧"->Film
-                "short","shortdrama","短剧"->Drama;"video","视频"->Video;else->null
+                "short","shortdrama","短剧"->Drama;"video","视频","短视频","shortvideo","网络视频"->Video;"library","webdav","smb","dlna","jellyfin","emby","plex","媒体库"->Library;"网页链接"->Web;else->null
             }
     }
 }
@@ -24,7 +24,7 @@ internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
     val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="")
-internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList())
+internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="")
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
     private const val MAX_EPG_BYTES=32*1024*1024
@@ -37,25 +37,15 @@ internal object SourceCatalog{
     }.getOrDefault(false)
     private fun resolve(base:String,value:String):String{
         val v=value.trim()
-        if(v.isBlank()||v.startsWith("javascript:",true))return ""
+        if(v.isBlank()||v.startsWith("javascript:",true)||v.any{it.isWhitespace()}||v.startsWith("csp_",true))return ""
         val result=if(playable(v))v else runCatching{URL(URL(base),v).toString()}.getOrDefault("")
         return result.takeIf(::playable).orEmpty()
     }
-    private fun read(input:InputStream,maxBytes:Int=MAX_BYTES):String=input.use{raw->
-        val buffered=raw.buffered(64*1024)
-        buffered.mark(2)
-        val gzip=buffered.read()==0x1f&&buffered.read()==0x8b
-        buffered.reset()
-        val src=if(gzip)java.util.zip.GZIPInputStream(buffered)else buffered
-        src.use{
-            val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(64*1024)
-            while(true){val n=it.read(buffer);if(n<0)break;require(out.size()+n<=maxBytes){"播放源或节目单文件过大"};out.write(buffer,0,n)}
-            out.toString("UTF-8").removePrefix("\uFEFF")
-        }
-    }
-    fun readFile(context:Context,uri:Uri)=read(requireNotNull(context.contentResolver.openInputStream(uri)))
+    private fun read(input:InputStream,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess()):String =
+        SourcePayload.decode(SourcePayload.readBytes(input,maxBytes),maxBytes,access.key,access.algorithm,access.iv)
+    fun readFile(context:Context,uri:Uri,access:SourceAccess=SourceAccess())=read(requireNotNull(context.contentResolver.openInputStream(uri)),access=access)
     private data class Response(val url:String,val text:String,val type:String)
-    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES):Response{
+    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess()):Response{
         require(allowed(initial)){"请输入有效的 HTTP 或 HTTPS 地址"}
         var address=initial
         repeat(5){
@@ -65,6 +55,7 @@ internal object SourceCatalog{
                 conn.connectTimeout=12000;conn.readTimeout=18000
                 conn.setRequestProperty("Accept","application/json, application/vnd.apple.mpegurl, audio/x-mpegurl, text/plain, */*")
                 conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0")
+                access.headers(address).forEach{(key,value)->conn.setRequestProperty(key,value)}
                 val code=conn.responseCode
                 if(code in 300..399){
                     address=resolve(address,conn.getHeaderField("Location").orEmpty())
@@ -74,7 +65,7 @@ internal object SourceCatalog{
                     val type=conn.contentType.orEmpty()
                     if(type.startsWith("video/")||type.startsWith("audio/")&&!type.contains("mpegurl"))
                         return Response(address,"",type)
-                    return Response(address,read(conn.inputStream,maxBytes),type)
+                    return Response(address,read(conn.inputStream,maxBytes,access.forUrl(address)),type)
                 }
             }finally{conn.disconnect()}
         }
@@ -95,7 +86,7 @@ internal object SourceCatalog{
     private fun pluginSource(name:String,id:String,entries:List<Pair<String,SourceFormat.Type>>):MediaSource{
         val items=entries.mapIndexed{i,(title,type)->SourceMedia(i.toString(),title,category=type.label,
             description="已识别 "+type.label+"；尚无兼容运行时，仅保存插件名称和格式。",kind=SourceKind.Plugin,episodes=emptyList())}
-        return MediaSource(id,name.ifBlank{"插件配置"},"",SourceKind.Plugin,items)
+        return MediaSource(id,name.ifBlank{"插件配置"},"",SourceKind.Plugin,items,state=SourceImportState.Unsupported,notice="需要专用插件运行时")
     }
     fun metadataFile(name:String,format:SourceFormat.Type,id:String):MediaSource=
         pluginSource(name,id,listOf(name.ifBlank{"外部插件"} to format))
@@ -105,32 +96,33 @@ internal object SourceCatalog{
         return MediaSource(id,title,address,SourceKind.Web,listOf(SourceMedia("web",title,category="外部网页",
             kind=SourceKind.Web,episodes=emptyList(),externalUrl=address)))
     }
-    fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url):List<MediaSource>{
+    fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url,access:SourceAccess=SourceAccess()):List<MediaSource>{
         val detected=SourceFormat.byContent(text)
         if(detected.executable)return listOf(metadataFile(name,detected,id))
         if(detected==SourceFormat.Type.WEB&&allowed(base))return listOf(webSource(name,base,id))
+        if(detected==SourceFormat.Type.WEB)error("本地网页不是播放源，请提供网页链接")
         val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
-        val pluginManifest=root?.let{SourcePluginManifest.inspect(it,base)}
+        val pluginManifest=root?.takeUnless{it.has("sites")||it.has("lives")}?.let{SourcePluginManifest.inspect(it,base)}
         if(pluginManifest!=null){
             if(pluginManifest.adapters.isEmpty()){
                 val entries=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
                 require(entries.isNotEmpty()){"未知插件协议，未找到可识别的声明式接口或插件格式"}
                 return listOf(pluginSource(name.ifBlank{root?.optString("name").orEmpty()},id,entries))
             }
-            val imported=pluginManifest.adapters.mapIndexedNotNull{index,adapter->
+            val imported=pluginManifest.adapters.mapIndexed{index,adapter->
                 val sid=if(pluginManifest.adapters.size==1)id else id+":adapter:"+index
-                val inferred=kind?:SourceKind.parse(adapter.kind)?:classify(adapter.name+" "+name,SourceKind.Video)
+                val inferred=SourceKind.parse(adapter.kind)?:kind?:classify(adapter.name+" "+name,SourceKind.Video)
                 runCatching{
                     when(adapter.format){
                         SourcePluginManifest.Format.CMS_JSON,SourcePluginManifest.Format.CMS_XML->
-                            loadCms(adapter.name,adapter.endpoint,inferred,sid,adapter.categories)
+                            loadCms(adapter.name,adapter.endpoint,inferred,sid,adapter.categories,access)
                         SourcePluginManifest.Format.DIRECT->directSource(adapter.name,adapter.endpoint,inferred,sid)
                         SourcePluginManifest.Format.PLAYLIST,SourcePluginManifest.Format.MEDIA_JSON->{
-                            val response=fetch(adapter.endpoint)
+                            val response=fetch(adapter.endpoint,access=access)
                             parse(adapter.name,adapter.endpoint,response.text,inferred,sid,response.url)
                         }
                     }
-                }.getOrNull()
+                }.getOrElse{pending(adapter.name,sid,inferred,"声明式接口没有返回可用目录，可更新重试。",SourceImportState.Failed,adapter.endpoint,url)}
             }
             val metadata=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
             val result=imported+(if(metadata.isNotEmpty())listOf(pluginSource(name,id+":plugins",metadata))else emptyList())
@@ -141,17 +133,27 @@ internal object SourceCatalog{
         val lives=root?.optJSONArray("lives")?:JSONArray()
         if(sites.length()==0&&lives.length()==0)return listOf(parse(name,url,text,kind,id,base))
         val result=mutableListOf<MediaSource>()
-        val errors=mutableListOf<String>()
         for(i in 0 until minOf(sites.length(),100)){
             val site=sites.optJSONObject(i)?:continue
             val title=site.optString("name").ifBlank{site.optString("key").ifBlank{"站点 ${i+1}"}}
-            val type=site.optInt("type",-1)
-            val api=resolve(base,site.optString("api"))
-            if(!allowed(api)||type !in setOf(-1,0,1)){errors.add(title+"：需要专用插件或接口");continue}
+            val sid=id+":site:"+i
+            val inferred=SourceImportRules.siteKind(site)
+            val endpoint=SourceImportRules.siteEndpoint(site)
             val categoryNames=site.optJSONArray("categories")?.let{a->(0 until a.length()).map{a.optString(it)}.filter{it.isNotBlank()}}.orEmpty()
-            val inferred=kind?:classify(title+" "+name+" "+categoryNames.joinToString(" "),SourceKind.Film)
-            val sid=if(sites.length()==1)id else id+":"+site.optString("key").ifBlank{i.toString()}+":"+i
-            runCatching{loadCms(title,api,inferred,sid,categoryNames)}.onSuccess{result.add(it)}.onFailure{errors.add(title+"："+(it.localizedMessage?:"接口不可用"))}
+            if(endpoint==null){
+                result.add(pending(title,sid,inferred,"需要专用插件运行时；已保留站点，请勿将其当作可播放资源。",origin=url))
+            }else{
+                val api=resolve(base,endpoint)
+                runCatching{
+                    require(allowed(api)){"接口地址无效"}
+                    when(site.optJSONObject("ext")?.optString("format")?.lowercase()){
+                        "playlist","m3u","media_json"->{val response=fetch(api,access=access);parse(title,api,response.text,inferred,sid,response.url)}
+                        else->loadCms(title,api,inferred,sid,categoryNames,access)
+                    }
+                }.onSuccess{result.add(it.copy(origin=url))}.onFailure{
+                    result.add(pending(title,sid,inferred,"接口未返回兼容的媒体目录，可更新重试。",SourceImportState.Failed,api,url))
+                }
+            }
         }
         for(i in 0 until minOf(lives.length(),100)){
             val live=lives.optJSONObject(i)?:continue
@@ -160,9 +162,9 @@ internal object SourceCatalog{
             val sid=id+":live:"+i
             runCatching{
                 require(playable(address)){"没有有效的直播列表地址"}
-                val imported=if(!allowed(address)||direct(address))directSource(title,address,kind?:SourceKind.Live,sid)
-                    else {val response=fetch(address);if(response.type.startsWith("video/"))directSource(title,response.url,kind?:SourceKind.Live,sid)
-                        else parse(title,address,response.text,kind?:SourceKind.Live,sid,response.url)}
+                val imported=if(!allowed(address)||direct(address))directSource(title,address,SourceKind.Live,sid)
+                    else {val response=fetch(address,access=access);if(response.type.startsWith("video/"))directSource(title,response.url,SourceKind.Live,sid)
+                        else parse(title,address,response.text,SourceKind.Live,sid,response.url)}
                 val guide=first(live,"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg").ifBlank{
                     first(requireNotNull(root),"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg")
                 }
@@ -171,33 +173,63 @@ internal object SourceCatalog{
                 }
                 val withGuide=imported.copy(epg=imported.epg.ifBlank{SourceArtwork.resolve(base,guide)})
                 applyLogoTemplate(withGuide,base,logo)
-            }.onSuccess{result.add(it)}.onFailure{errors.add(title+"："+(it.localizedMessage?:"直播源不可用"))}
+            }.onSuccess{result.add(it.copy(origin=url))}.onFailure{result.add(pending(title,sid,SourceKind.Live,"直播列表无法读取，可更新重试。",SourceImportState.Failed,address,url))}
         }
-        val metadata=root?.let{SourceFormat.pluginEntries(it)}.orEmpty()
-        if(metadata.isNotEmpty())result.add(pluginSource(name,id+":plugins",metadata))
-        require(result.isNotEmpty()){if(errors.isEmpty())"配置未包含支持的 HTTP(S) 站点"else errors.take(4).joinToString("\n")}
+        require(result.isNotEmpty()){"配置没有有效的站点或直播列表"}
         return result
     }
-    fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString()):List<MediaSource>{
-        require(playable(url)){"请输入有效的网络播放地址"}
-        val format=SourceFormat.byName(Uri.parse(url).lastPathSegment.orEmpty())
-        if(format.executable)return listOf(metadataFile(name.ifBlank{Uri.parse(url).lastPathSegment.orEmpty()},format,id))
-        if(kind==SourceKind.Web&&allowed(url))return listOf(webSource(name,url,id))
-        if(!allowed(url)||direct(url))return listOf(directSource(name,url,kind?:if(!allowed(url))SourceKind.Live else SourceKind.Video,id))
-        val response=fetch(url)
-        if(response.type.contains("text/html",true)||SourceFormat.byContent(response.text)==SourceFormat.Type.WEB)return listOf(webSource(name,response.url,id))
-        val detected=SourceFormat.byContent(response.text)
-        if(detected.executable)return listOf(metadataFile(name.ifBlank{Uri.parse(url).host.orEmpty()},detected,id))
-        if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl")||response.text.isBlank())
-            return listOf(directSource(name,response.url,kind?:SourceKind.Video,id))
-        val root=runCatching{JSONObject(response.text)}.getOrNull()
-        if(root?.has("sites")==true||root?.has("lives")==true||root?.has("plugins")==true)return importSources(name,url,response.text,kind,id,response.url)
-        if(root?.has("list")==true&&(root.has("pagecount")||root.has("class")||root.optJSONArray("list")?.optJSONObject(0)?.has("vod_id")==true)){
-            return listOf(loadCms(name,url,kind?:classify(name,SourceKind.Film),id))
+    private fun pending(name:String,id:String,kind:SourceKind,notice:String,state:SourceImportState=SourceImportState.Unsupported,address:String="",origin:String=""):MediaSource=
+        MediaSource(id,name,address,kind,listOf(SourceMedia("pending",name,category=if(state==SourceImportState.Failed)"接口不可用"else"待适配",description=notice,kind=kind,episodes=emptyList())),state=state,notice=notice,origin=origin)
+
+    fun prepareNetwork(name:String,url:String,kind:SourceKind?=null,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess()):PreparedSource{
+        val address=url.trim()
+        val scheme=address.substringBefore(':').lowercase()
+        val title=name.ifBlank{runCatching{Uri.parse(address).host}.getOrNull()?:"网络播放源"}
+        if(scheme in SourceImportRules.librarySchemes||scheme in SourceImportRules.pendingStreamSchemes){
+            require(!Uri.parse(address).host.isNullOrBlank()&&Uri.parse(address).userInfo==null){"地址格式错误"}
+            val k=if(scheme in SourceImportRules.librarySchemes)SourceKind.Library else SourceKind.Live
+            val item=pending(title,id,k,"已识别 ${scheme.uppercase()} 协议，需要专用连接器；尚未连接。",address=address)
+            return PreparedSource.from(listOf(item))
         }
-        if(response.text.contains("<rss",true)&&response.text.contains("<video",true))return listOf(loadCms(name,url,kind?:SourceKind.Film,id))
-        return listOf(parse(name,url,response.text,kind,id,response.url))
+        require(playable(address)){"请输入有效的 HTTP、HTTPS 或支持的播放地址"}
+        if(access.hasSecrets&&access.origin.startsWith("http://")&&listOf(access.authorization,access.cookie,access.userAgent,access.referer).any{it.isNotBlank()})error("授权请求头只允许 HTTPS 地址")
+        val format=SourceFormat.byName(Uri.parse(address).lastPathSegment.orEmpty())
+        if(format.executable&&format!=SourceFormat.Type.ZIP)return PreparedSource.from(listOf(metadataFile(title,format,id)))
+        if(!allowed(address)||direct(address))return PreparedSource.from(listOf(directSource(name,address,kind?:if(!allowed(address))SourceKind.Live else SourceKind.Video,id)),verified=false)
+        val response=fetch(address,access=access)
+        if(response.type.contains("text/html",true)||SourceFormat.byContent(response.text)==SourceFormat.Type.WEB)return PreparedSource.from(listOf(webSource(name,response.url,id)))
+        if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl"))
+            return PreparedSource.from(listOf(directSource(name,response.url,kind?:SourceKind.Video,id)),verified=false)
+        return preparePayload(name,address,response.text,kind,id,response.url,access)
     }
+    fun prepareFile(context:Context,uri:Uri,name:String,format:SourceFormat.Type,kind:SourceKind?=null,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess()):PreparedSource{
+        if(format.executable&&format!=SourceFormat.Type.ZIP)return PreparedSource.from(listOf(metadataFile(name,format,id)))
+        return preparePayload(name,"",readFile(context,uri,access),kind,id,"",access)
+    }
+    private fun preparePayload(name:String,url:String,text:String,kind:SourceKind?,id:String,base:String,access:SourceAccess):PreparedSource{
+        val root=runCatching{JSONObject(text)}.getOrNull()
+        val rows=root?.let{SourceImportRules.inspect(it)}.orEmpty()
+        if(root?.has("sites")==true||root?.has("lives")==true){
+            require(rows.isNotEmpty()){"配置没有有效的点播站点或直播列表"}
+            return PreparedSource(rows){importSources(name,url,text,kind,id,base,access)}
+        }
+        if(root?.has("plugins")==true||SourceFormat.byContent(text).executable){
+            val manifest=root?.let{SourcePluginManifest.inspect(it,base)}
+            if(manifest!=null&&manifest.adapters.isNotEmpty()){
+                val preview=manifest.adapters.map{a->SourceImportInfo(SourceKind.parse(a.kind)?:classify(a.name,SourceKind.Video),SourceImportState.Unverified)}
+                return PreparedSource(preview){importSources(name,url,text,kind,id,base,access)}
+            }
+            return PreparedSource.from(importSources(name,url,text,kind,id,base,access))
+        }
+        if(allowed(url)&&((root?.has("list")==true&&(root.has("pagecount")||root.has("class")||root.optJSONArray("list")?.optJSONObject(0)?.has("vod_id")==true))||
+            (text.contains("<rss",true)&&text.contains("<video",true)))){
+            val preferred=kind?:classify(name,SourceKind.Film).takeUnless{it==SourceKind.Live}?:SourceKind.Film
+            return PreparedSource(listOf(SourceImportInfo(preferred,SourceImportState.Unverified))){listOf(loadCms(name,url,preferred,id,access=access))}
+        }
+        return PreparedSource.from(importSources(name,url,text,kind,id,base,access))
+    }
+    fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess()):List<MediaSource> =
+        prepareNetwork(name,url,kind,id,access).complete()
     private fun cmsUrl(url:String,action:String,page:Int=1,category:String?=null,query:String?=null,ids:String?=null):String{
         val old=Uri.parse(url)
         val b=old.buildUpon().clearQuery()
@@ -238,10 +270,11 @@ internal object SourceCatalog{
         return root
     }
     private fun cmsJson(text:String):JSONObject=if(text.trimStart().startsWith("<"))xmlCms(text)else JSONObject(text)
-    private fun loadCms(name:String,url:String,kind:SourceKind,id:String,names:List<String> = emptyList()):MediaSource{
-        val response=fetch(cmsUrl(url,"list"))
+    private fun loadCms(name:String,url:String,kind:SourceKind,id:String,names:List<String> = emptyList(),access:SourceAccess=SourceAccess()):MediaSource{
+        val response=fetch(cmsUrl(url,"list"),access=access)
         val json=cmsJson(response.text)
-        val parsed=hydrate(parse(name,url,json.toString(),kind,id,response.url))
+        require(json.optJSONArray("list")!=null||json.optJSONArray("items")!=null){"接口不是兼容的 CMS 目录"}
+        val parsed=hydrate(parse(name,url,json.toString(),kind,id,response.url),access)
         val cats=json.optJSONArray("class")?:JSONArray()
         val categories=(0 until cats.length()).mapNotNull{i->cats.optJSONObject(i)?.let{c->
             val label=c.optString("type_name");val key=c.optString("type_id");if(label.isBlank()||key.isBlank())null else label to key
@@ -249,22 +282,22 @@ internal object SourceCatalog{
         return parsed.copy(cms=true,page=json.optInt("page",1).coerceAtLeast(1),pageCount=json.optInt("pagecount",1).coerceAtLeast(1),
             categories=categories,categoryNames=names)
     }
-    fun page(source:MediaSource,page:Int,group:String="",query:String=""):MediaSource{
+    fun page(source:MediaSource,page:Int,group:String="",query:String="",access:SourceAccess=SourceAccess()):MediaSource{
         require(source.cms&&allowed(source.url))
         val category=source.categories[group]
-        val response=fetch(cmsUrl(source.url,"list",page,category,query=query))
+        val response=fetch(cmsUrl(source.url,"list",page,category,query=query),access=access)
         val json=cmsJson(response.text)
         val list=json.optJSONArray("list")?:json.optJSONArray("items")?:JSONArray()
         if(list.length()==0)return source.copy(items=emptyList(),page=page,pageCount=page)
-        val parsed=hydrate(parse(source.name,source.url,json.toString(),source.kind,source.id,response.url))
+        val parsed=hydrate(parse(source.name,source.url,json.toString(),source.kind,source.id,response.url),access)
         return source.copy(items=parsed.items,page=json.optInt("page",page).coerceAtLeast(1),pageCount=json.optInt("pagecount",page).coerceAtLeast(page))
     }
-    private fun hydrate(source:MediaSource):MediaSource{
+    private fun hydrate(source:MediaSource,access:SourceAccess=SourceAccess()):MediaSource{
         val ids=source.items.filter{it.cover.isBlank()&&it.remoteId.isNotBlank()}.map{it.remoteId}.distinct()
         if(ids.isEmpty())return source
         val enriched=ids.chunked(20).flatMap{part->
             runCatching{
-                val response=fetch(cmsUrl(source.url,"detail",ids=part.joinToString(",")))
+                val response=fetch(cmsUrl(source.url,"detail",ids=part.joinToString(",")),access=access)
                 parse(source.name,source.url,cmsJson(response.text).toString(),source.kind,source.id,response.url).items
             }.getOrDefault(emptyList())
         }.associateBy{it.remoteId}
@@ -278,6 +311,7 @@ internal object SourceCatalog{
         val s=raw.lowercase()
         return when{
             s.contains("短剧")||s.contains("short drama")||s.contains("shortdrama")->SourceKind.Drama
+            s.contains("短视频")||s.contains("shortvideo")||s.contains("short video")->SourceKind.Video
             s.contains("直播")||s.contains("iptv")||s.contains("央视")||s.contains("卫视")||s.contains("cctv")||s.contains("频道")->SourceKind.Live
             s.contains("电影")||s.contains("电视剧")||s.contains("动漫")||s.contains("综艺")||s.contains("movie")||s.contains("series")->SourceKind.Film
             else->fallback
@@ -381,7 +415,9 @@ internal object SourceCatalog{
                 if(l.endsWith(",#genre#",true)){category=l.substringBeforeLast(',');return@forEach}
                 val comma=l.indexOf(',')
                 val title=if(comma>0)l.substring(0,comma).trim()else ""
-                val u=resolve(base,if(comma>0)l.substring(comma+1)else l)
+                val raw=if(comma>0)l.substring(comma+1).trim()else l
+                if(!playable(raw)&&!(raw.startsWith("/")||raw.contains(".m3u",true)||raw.contains(".mp4",true)))return@forEach
+                val u=resolve(base,raw)
                 if(u.isNotBlank()&&(playable(l)||comma>0)){
                     val k=forced?:classify(category+" "+title,if(category.isNotBlank())SourceKind.Live else SourceKind.Video)
                     rows.add(SourceMedia(rows.size.toString(),title.ifBlank{Uri.parse(u).lastPathSegment?:"视频"},category=category,kind=k,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",u))))))
@@ -412,7 +448,8 @@ internal object SourceCatalog{
         val rawCover=SourceArtwork.jsonCover(base,o)
         val cover=if(rawCover.contains('{'))SourceArtwork.template(base,rawCover,title,channel)else rawCover
         val explicit=SourceKind.parse(first(o,"kind","type","mediaType"))
-        val k=forced?:explicit?:classify(group+" "+title,if(o.has("vod_name"))SourceKind.Film else fallback)
+        val vodKind=classify(group,SourceKind.Film).takeIf{it in listOf(SourceKind.Drama,SourceKind.Video)}
+        val k=if(forced==SourceKind.Film)explicit?.takeIf{it in listOf(SourceKind.Film,SourceKind.Drama,SourceKind.Video)}?:vodKind?:SourceKind.Film else forced?:explicit?:classify(group+" "+title,if(o.has("vod_name"))SourceKind.Film else fallback)
         val episodes=mutableListOf<SourceEpisode>()
         val arr=o.optJSONArray("episodes")?:o.optJSONArray("playlist")?:o.optJSONArray("streams")
         if(arr!=null)for(j in 0 until arr.length()){
@@ -564,21 +601,21 @@ internal object SourceCatalog{
             (if(start<=now&&stop>now)"正在播出 · "else "")+formatter.format(java.util.Date(start))+"  "+name
         }
     }
-    fun detail(source:MediaSource,item:SourceMedia):SourceMedia{
+    fun detail(source:MediaSource,item:SourceMedia,access:SourceAccess=SourceAccess()):SourceMedia{
         if(item.episodes.isNotEmpty())return item
         require(item.remoteId.isNotBlank()&&allowed(source.url)){"该接口没有提供可播放地址"}
         val old=Uri.parse(source.url)
         val builder=old.buildUpon().clearQuery()
         old.queryParameterNames.filterNot{it in setOf("ac","ids","pg","wd")}.forEach{k->old.getQueryParameters(k).forEach{builder.appendQueryParameter(k,it)}}
         val url=builder.appendQueryParameter("ac","detail").appendQueryParameter("ids",item.remoteId).build().toString()
-        val response=fetch(url)
+        val response=fetch(url,access=access)
         val detail=parse(source.name,source.url,cmsJson(response.text).toString(),item.kind,source.id,response.url).items.first()
         require(detail.episodes.isNotEmpty()){"接口未返回直接可播放的剧集"}
         return detail.copy(id=item.id,remoteId=item.remoteId,cover=detail.cover.ifBlank{item.cover})
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
-        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("items",JSONArray().apply{
+        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("items",JSONArray().apply{
             s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
@@ -596,7 +633,7 @@ internal object SourceCatalog{
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
                 },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"))
-            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty())
+            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"))
         }
     }.getOrDefault(emptyList())
 }

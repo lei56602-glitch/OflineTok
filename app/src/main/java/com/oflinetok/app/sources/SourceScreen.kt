@@ -21,6 +21,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,6 +68,7 @@ private data class SourceDraft(val original:MediaSource?=null,val name:String=""
 internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={}){
     val context=LocalContext.current
     val prefs=remember{context.getSharedPreferences("source_ui",Context.MODE_PRIVATE)}
+    val accessStore=remember{SourceAccessStore(context)}
     val scope=rememberCoroutineScope()
     var sources by remember{mutableStateOf<List<MediaSource>>(emptyList())}
     var hiddenIds by remember{mutableStateOf(prefs.getStringSet("hidden_sources",emptySet()).orEmpty().toSet())}
@@ -172,7 +175,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     DisposableEffect(Unit){onDispose{viewerCallback(false)}}
     fun persist(next:List<MediaSource>){
         scope.launch{
-            val ok=withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}
+            val removed=sources.map{it.id}.toSet()-next.map{it.id}.toSet()
+            val ok=withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next);removed.forEach{accessStore.remove(it)}}}
             if(ok.isSuccess){sources=next;saveHidden(hiddenIds.intersect(next.map{it.id}.toSet()))} else message="无法保存播放源： "+ok.exceptionOrNull()?.localizedMessage.orEmpty()
         }
     }
@@ -186,42 +190,62 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             draft=SourceDraft(name=title?.substringBeforeLast('.')?:"导入播放源",file=uri,fileFormat=SourceFormat.byName(title?:uri.lastPathSegment.orEmpty()))
         }
     }
-    fun submit(d:SourceDraft){
+    fun submit(d:SourceDraft,prepared:PreparedSource?=null,newAccess:SourceAccess?=null){
         if(busy)return
         busy=true;draft=null
+        val snapshot=sources
+        val hiddenSnapshot=hiddenIds
         scope.launch{
             val result=withContext(Dispatchers.IO){
                 runCatching{
                     val existing=d.original
                     val id=existing?.id?:java.util.UUID.randomUUID().toString()
+                    val access=newAccess?:existing?.let{accessStore.get(it.id)}?:SourceAccess()
                     val imported=when{
-                        d.file!=null->{
-                            val format=d.fileFormat.takeUnless{it==SourceFormat.Type.UNKNOWN}?:SourceFormat.byName(d.file.lastPathSegment.orEmpty())
-                            if(format.executable)listOf(SourceCatalog.metadataFile(d.name,format,id))
-                            else SourceCatalog.importSources(d.name,"",SourceCatalog.readFile(context,d.file),d.kind,id)
-                        }
-                        existing!=null&&existing.url.isBlank()&&d.url.isBlank()->listOf(existing.copy(name=d.name.ifBlank{existing.name},kind=d.kind,
-                            items=existing.items.map{it.copy(kind=d.kind?:it.kind)}))
-                        else->SourceCatalog.loadSources(d.name,d.url.trim(),d.kind,id)
+                        prepared!=null->prepared.complete()
+                        existing!=null&&existing.url.isBlank()&&d.url.isBlank()->listOf(existing.copy(name=d.name.ifBlank{existing.name}))
+                        else->SourceCatalog.loadSources(d.name,d.url.trim(),d.kind,id,access)
                     }
+                    require(imported.isNotEmpty()){"没有可以保存的播放源"}
                     val importedIds=imported.map{it.id}.toSet()
-                    val next=sources.filterNot{it.id==id||it.id in importedIds}+imported
-                    SourceCatalog.save(context,next);next to imported
+                    val replaceOrigin=d.original==null&&d.url.isNotBlank()
+                    val next=snapshot.filterNot{it.id==id||it.id in importedIds||(replaceOrigin&&it.id !in hiddenSnapshot&&it.origin==d.url.trim())}+imported
+                    imported.forEach{source->
+                        if(newAccess!=null||access.hasSecrets)accessStore.save(source.id,access)
+                    }
+                    SourceCatalog.save(context,next)
+                    (snapshot.map{it.id}.toSet()-next.map{it.id}.toSet()).forEach{accessStore.remove(it)}
+                    next to imported
                 }
             }
             busy=false
             result.onSuccess{(next,imported)->
-                saveHidden(SourceVisibility.afterImport(hiddenIds,d.original?.id,imported.map{it.id}.toSet()))
+                saveHidden(SourceVisibility.afterImport(hiddenIds,d.original?.id,imported.map{it.id}.toSet()).intersect(next.map{it.id}.toSet()))
                 if(d.original==null&&revealHidden)lockHidden()
                 sources=next;remoteRows=emptyMap();pageError=null
-                val first=imported.firstOrNull()?.takeIf{SourceVisibility.belongs(it.id,hiddenIds,revealHidden)}?.let{it.items.firstOrNull()?.kind?:it.kind}
+                val importedKinds=imported.filter{SourceVisibility.belongs(it.id,hiddenIds,revealHidden)}.flatMap{source->source.items.map{it.kind}.ifEmpty{listOfNotNull(source.kind)}}.distinct()
+                val first=listOf(SourceKind.Film,SourceKind.Drama,SourceKind.Video,SourceKind.Live,SourceKind.Library,SourceKind.Web,SourceKind.Plugin).firstOrNull{it in importedKinds}
                 if(first!=null){mode=first;selectedProject=SourceProject.of(first);browseEpoch++}
                 if(mode!=null&&!revealHidden)prefs.edit().putString("kind",mode?.name).apply()
                 group="";sourceFilter=null;search=""
-            }.onFailure{if(d.original==null||SourceVisibility.belongs(d.original.id,hiddenIds,revealHidden)){message="导入失败： "+(it.localizedMessage?:"无法识别此接口");draft=d}}
+                if(importedKinds.isNotEmpty()){
+                    val summary=imported.groupBy{it.state}
+                    val ready=summary[SourceImportState.Ready].orEmpty().size
+                    val pending=summary[SourceImportState.Unsupported].orEmpty().size
+                    val failed=summary[SourceImportState.Failed].orEmpty().size
+                    message=buildString{
+                        append("已保存 ${imported.size} 个播放源，其中 ${ready} 个可用目录")
+                        if(pending>0)append("，${pending} 个待适配")
+                        if(failed>0)append("，${failed} 个接口不可用")
+                        append("。\n已按类型分流；实际媒体播放以接口返回为准。")
+                    }
+                }
+            }.onFailure{
+                if(d.original==null||SourceVisibility.belongs(d.original.id,hiddenIds,revealHidden)){message=SourceImportErrors.message(it);draft=d}
+            }
         }
     }
-    val availableKinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
+    val availableKinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->SourceProject.hasKind(s,k)}}}
     val project=selectedProject?:SourceProject.of(mode?.takeIf{it in availableKinds}?:SourceProject.OnDemand.kinds.firstOrNull{it in availableKinds}?:availableKinds.firstOrNull()?:SourceKind.Film)
     val kinds=project.kinds
     val currentKind=mode?.takeIf{it in kinds}?:availableKinds.firstOrNull{it in kinds}?:kinds.first()
@@ -252,15 +276,20 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     }
     val categoryItems=remember(activeSources,remoteRows,currentKind,liveCoverFallbacks){
         activeSources.flatMap{s->(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}.map{
-            NetworkItem(s.id,it,s.epg,liveCoverFallbacks[s.id]?.get(it.id).orEmpty())
+            NetworkItem(s.id,it,s.epg,liveCoverFallbacks[s.id]?.get(it.id).orEmpty(),s.state,s.notice)
         }}
     }
     val groups=remember(activeSources,remoteRows,currentKind){
         activeSources.flatMap{s->
             val scopedItems=(remoteRows[s.id]?.items?:s.items).filter{it.kind==currentKind}
-            val sourceGroups=if(s.items.all{it.kind==currentKind})s.categoryNames+s.categories.keys else emptyList()
+            val sourceGroups=if(s.cms&&s.kind==SourceKind.Film)(s.categoryNames+s.categories.keys).filter{SourceImportRules.categoryKind(it)==currentKind} else if(s.items.all{it.kind==currentKind})s.categoryNames+s.categories.keys else emptyList()
             sourceGroups+scopedItems.map{it.category}
         }.filter{it.isNotBlank()}.distinct()
+    }
+    LaunchedEffect(currentKind,activeSources){
+        if(currentKind in listOf(SourceKind.Drama,SourceKind.Video)&&categoryItems.isEmpty()&&group.isBlank()){
+            activeSources.flatMap{it.categories.keys}.firstOrNull{SourceImportRules.categoryKind(it)==currentKind}?.let{group=it}
+        }
     }
     val shown=remember(categoryItems,group,search,favoritesOnly,favorites,remoteRows){
         categoryItems.filter{(group.isBlank()||it.item.category==group)&&it.item.title.contains(search.trim(),true)&&(!favoritesOnly||it.key in favorites)}
@@ -275,7 +304,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         try{
             val rows=withContext(Dispatchers.IO){
                 activeSources.filter{it.cms}.mapNotNull{s->
-                    runCatching{SourceCatalog.page(s,1,group,search.trim())}.getOrNull()?.let{s.id to it}
+                    runCatching{SourceCatalog.page(s,1,group,search.trim(),accessStore.get(s.id))}.getOrNull()?.let{s.id to it}
                 }.toMap()
             }
             remoteRows=rows
@@ -290,7 +319,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 activeSources.filter{it.cms}.mapNotNull{s->
                     val current=snapshot[s.id]?:s
                     if(current.page>=current.pageCount)null else {
-                        val next=SourceCatalog.page(s,current.page+1,group,search.trim())
+                        val next=SourceCatalog.page(s,current.page+1,group,search.trim(),accessStore.get(s.id))
                         s.id to next.copy(items=(current.items+next.items).distinctBy{it.id})
                     }
                 }.toMap()
@@ -301,6 +330,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     val hasNext=activeSources.any{s->s.cms&&(remoteRows[s.id]?:s).let{it.page<it.pageCount}}
     fun open(item:NetworkItem){
         if(busy||!SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden))return
+        if(item.state==SourceImportState.Unsupported||item.state==SourceImportState.Failed){message=item.notice.ifBlank{item.item.description};return}
         if(item.item.kind==SourceKind.Plugin){message=item.item.description;return}
         if(item.item.kind==SourceKind.Web){
             val address=item.item.externalUrl
@@ -310,15 +340,15 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             }.onFailure{message="未找到可打开链接的浏览器"}
             return
         }
-        if(item.item.kind==SourceKind.Film||item.item.kind==SourceKind.Drama){
+        if(item.item.kind==SourceKind.Film||item.item.kind==SourceKind.Drama||item.item.episodes.isEmpty()&&item.item.remoteId.isNotBlank()){
             val source=sources.firstOrNull{it.id==item.sourceId}?:return
             busy=true
             val requestEpoch=browseEpoch
             scope.launch{
-                val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item)}}
+                val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item,accessStore.get(source.id))}}
                 busy=false
                 if(requestEpoch==browseEpoch&&SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden)){
-                    resolved.onSuccess{details=item.copy(item=it)}.onFailure{message=it.localizedMessage?:"无法读取剧集"}
+                    resolved.onSuccess{if(item.item.kind==SourceKind.Video)play=NetworkPlayRequest(listOf(item.copy(item=it)))else details=item.copy(item=it)}.onFailure{message=SourceImportErrors.message(it)}
                 }
             }
         }else{
@@ -363,8 +393,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }else if(visibleSources.isEmpty()&&!revealHidden){
             Column(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
                 Spacer(Modifier.height(20.dp))
-                SourceEntry("添加网络播放源",Icons.Filled.Link,false,Modifier.fillMaxWidth(),busy){draft=SourceDraft()}
-                SourceEntry("导入播放源",Icons.Filled.FileOpen,false,Modifier.fillMaxWidth(),busy){picker.launch(arrayOf("*/*"))}
+                SourceImportEntry(Modifier.fillMaxWidth(),busy,{draft=SourceDraft()},{picker.launch(arrayOf("*/*"))})
             }
         }
         if(busy||pageBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
@@ -454,26 +483,84 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
         var name by remember(d){mutableStateOf(d.name)}
         var url by remember(d){mutableStateOf(d.url)}
-        var kind by remember(d){mutableStateOf(d.kind)}
+        var advanced by remember(d){mutableStateOf(false)}
+        var authorization by remember(d){mutableStateOf("")}
+        var cookie by remember(d){mutableStateOf("")}
+        var key by remember(d){mutableStateOf("")}
+        var iv by remember(d){mutableStateOf("")}
+        var algorithm by remember(d){mutableStateOf("")}
+        var accessLoaded by remember(d){mutableStateOf(d.original==null)}
+        var prepared by remember(d){mutableStateOf<PreparedSource?>(null)}
+        var checking by remember(d){mutableStateOf(false)}
+        var probeError by remember(d){mutableStateOf<String?>(null)}
+        var showError by remember(d){mutableStateOf(false)}
+        var retry by remember(d){mutableIntStateOf(0)}
+        val renameOnly=d.original!=null&&d.original.url.isBlank()&&d.file==null
+        LaunchedEffect(d){
+            if(d.original!=null){
+                val saved=withContext(Dispatchers.IO){accessStore.get(d.original.id)}
+                authorization=saved.authorization;cookie=saved.cookie;key=saved.key;iv=saved.iv;algorithm=saved.algorithm
+                advanced=saved.hasSecrets;accessLoaded=true
+            }
+        }
+        val access=SourceAccess(SourceAccess.originOf(url.trim()),authorization.trim(),cookie.trim(),key=key.trim(),algorithm=algorithm.trim(),iv=iv.trim())
+        LaunchedEffect(d,url,name,access,accessLoaded,retry){
+            prepared=null;probeError=null;showError=false;checking=false
+            if(!accessLoaded||renameOnly||d.file==null&&url.isBlank())return@LaunchedEffect
+            delay(550)
+            checking=true
+            try{
+                val result=withContext(Dispatchers.IO){
+                    val id=d.original?.id?:java.util.UUID.randomUUID().toString()
+                    if(d.file!=null)SourceCatalog.prepareFile(context,d.file,name,d.fileFormat,d.kind,id,access)
+                    else SourceCatalog.prepareNetwork(name,url.trim(),d.kind,id,access)
+                }
+                prepared=result
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+                probeError=SourceImportErrors.message(e)
+                showError=url.contains("://")||d.file!=null
+            }finally{checking=false}
+        }
         ModalBottomSheet(onDismissRequest={draft=null},sheetState=sheet,containerColor=MediaSurface){
-            Column(Modifier.fillMaxWidth().padding(horizontal=18.dp).navigationBarsPadding().imePadding().padding(bottom=16.dp)){
-                Text(if(d.original!=null)"编辑播放源"else if(d.file!=null)"导入播放源"else"添加网络源",style=MaterialTheme.typography.titleLarge,color=Color.White)
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(name,{name=it},label={Text("名称（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                if(d.file==null&&(d.original==null||d.original.url.isNotBlank())){
-                    Spacer(Modifier.height(8.dp));OutlinedTextField(url,{url=it},label={Text("网络播放地址")},singleLine=true,modifier=Modifier.fillMaxWidth())
+            Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=18.dp).padding(bottom=16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                Text(if(d.original!=null)"编辑播放源"else"导入播放源",style=MaterialTheme.typography.titleLarge,color=Color.White)
+                if(!renameOnly)OutlinedTextField(
+                    value=if(d.file!=null)d.name else url,
+                    onValueChange={url=it;prepared=null;probeError=null},
+                    readOnly=d.file!=null,singleLine=true,label={Text(if(d.file!=null)"已选择文件"else"粘贴播放源地址")},
+                    placeholder={Text("https://…")},modifier=Modifier.fillMaxWidth(),
+                    trailingIcon={IconButton(onClick={picker.launch(arrayOf("*/*"))}){Icon(Icons.Filled.FolderOpen,"选择播放源文件",tint=Color(0xFFFFCA55))}},
+                    isError=probeError!=null)
+                OutlinedTextField(name,{name=it;prepared=null},label={Text("名称（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                if(!renameOnly){
+                    TextButton(onClick={advanced=!advanced},modifier=Modifier.align(Alignment.End)){Text(if(advanced)"收起授权参数"else"高级授权参数")}
+                    if(advanced){
+                        Text("仅填写你有权访问的接口参数；认证请求头仅用于同源 HTTPS。",color=MediaMuted,style=MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(authorization,{authorization=it;prepared=null},label={Text("Authorization（可选）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+                        OutlinedTextField(cookie,{cookie=it;prepared=null},label={Text("Cookie（可选）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            items(listOf("" to "自动识别","AES-GCM" to "AES-GCM","AES-CBC" to "AES-CBC")){option->
+                                SourcePill(option.second,algorithm==option.first){algorithm=option.first;prepared=null}
+                            }
+                        }
+                        OutlinedTextField(key,{key=it;prepared=null},label={Text("授权密钥（Base64 / hex:）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+                        OutlinedTextField(iv,{iv=it;prepared=null},label={Text("IV / Nonce（可选）")},singleLine=true,visualTransformation=PasswordVisualTransformation(),modifier=Modifier.fillMaxWidth())
+                    }
+                    if(checking)LinearProgressIndicator(Modifier.fillMaxWidth(),color=MediaAccent)
+                    Text(when{checking->"正在识别源类型…";probeError!=null->"识别失败";prepared!=null->"识别结果 · 确认后分流";else->"导入前自动识别"},color=MediaMuted,style=MaterialTheme.typography.labelLarge)
+                    SourceImportPreview(prepared?.rows.orEmpty())
+                    probeError?.let{Text(it,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)}
+                    if(probeError!=null)TextButton(onClick={retry++}){Text("重新识别")}
                 }
-                Spacer(Modifier.height(12.dp));Text("类型",color=MediaMuted)
-                LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp),contentPadding=PaddingValues(vertical=6.dp)){
-                    item{SourcePill("自动识别",kind==null){kind=null}}
-                    items(SourceKind.entries.filter{it!=SourceKind.Plugin}){k->SourcePill(k.label,kind==k){kind=k}}
-                }
-                Spacer(Modifier.height(8.dp))
-                Button(enabled=!busy&&(d.file!=null||d.original?.url==""||SourceCatalog.playable(url.trim())),onClick={submit(d.copy(name=name.trim(),url=url.trim(),kind=kind))},modifier=Modifier.fillMaxWidth().height(52.dp)){
+                Button(enabled=!busy&&!checking&&(renameOnly||prepared!=null||probeError!=null),onClick={
+                    if(probeError!=null)showError=true
+                    else if(renameOnly||prepared!=null)submit(d.copy(name=name.trim(),url=url.trim()),prepared,access)
+                },modifier=Modifier.fillMaxWidth().height(52.dp)){
                     Text(if(d.original!=null)"保存"else"确认导入")
                 }
             }
         }
+        if(showError&&probeError!=null)AlertDialog(onDismissRequest={showError=false},title={Text("无法识别播放源")},text={Text(probeError.orEmpty())},confirmButton={TextButton(onClick={showError=false}){Text("重新输入")}})
     }
     if(manage){
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
@@ -483,8 +570,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 Text(if(revealHidden)"私人影院"else"公开影院",color=MediaMuted)
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                SourceEntry("添加网络源",Icons.Filled.Link,true,Modifier.weight(1f),busy){manage=false;draft=SourceDraft()}
-                SourceEntry("导入播放源",Icons.Filled.FileOpen,true,Modifier.weight(1f),busy){manage=false;picker.launch(arrayOf("*/*"))}
+                SourceImportEntry(Modifier.fillMaxWidth(),busy,{manage=false;draft=SourceDraft()},{manage=false;picker.launch(arrayOf("*/*"))})
             }
             if(revealHidden)Text("新导入的源默认公开，可在公开影院管理中移入私人影院。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
@@ -546,15 +632,38 @@ private fun SourceProjectEntry(title:String,icon:ImageVector,selected:Boolean,mo
     }
 }
 @Composable
-private fun SourceEntry(title:String,icon:ImageVector,compact:Boolean,modifier:Modifier,busy:Boolean,onClick:()->Unit){
-    Row(modifier.height(if(compact)58.dp else 88.dp).clip(RoundedCornerShape(if(compact)18.dp else 24.dp))
-        .background(MediaSurface).clickable(enabled=!busy,onClick=onClick).padding(horizontal=if(compact)10.dp else 18.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-        Box(Modifier.size(if(compact)32.dp else 46.dp).background(Color(0xFF294651),RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){
-            Icon(icon,null,tint=MediaAccent,modifier=Modifier.size(if(compact)21.dp else 27.dp))
+private fun SourceImportEntry(modifier:Modifier,busy:Boolean,onPaste:()->Unit,onFile:()->Unit){
+    Row(modifier.height(62.dp).clip(RoundedCornerShape(18.dp)).background(MediaSurface).clickable(enabled=!busy,onClick=onPaste).padding(horizontal=14.dp),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)){
+        Icon(Icons.Filled.Link,null,tint=MediaAccent,modifier=Modifier.size(22.dp))
+        Text("粘贴或导入播放源",color=Color.White,modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+        IconButton(enabled=!busy,onClick=onFile){Icon(Icons.Filled.FolderOpen,"从文件管理器导入",tint=Color(0xFFFFCA55),modifier=Modifier.size(29.dp))}
+    }
+}
+@Composable
+private fun SourceImportPreview(rows:List<SourceImportInfo>){
+    @Composable fun Tile(kind:SourceKind,icon:ImageVector,modifier:Modifier,large:Boolean=false){
+        val matching=rows.filter{it.kind==kind}
+        val count=matching.sumOf{it.count}
+        val pending=matching.filter{it.state==SourceImportState.Unsupported}.sumOf{it.count}
+        val failed=matching.filter{it.state==SourceImportState.Failed}.sumOf{it.count}
+        val unverified=matching.filter{it.state==SourceImportState.Unverified}.sumOf{it.count}
+        Column(modifier.clip(RoundedCornerShape(14.dp)).background(if(count>0)Color(0xFF294651)else MediaBackground).padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
+                Icon(icon,null,tint=if(count>0)MediaAccent else MediaMuted,modifier=Modifier.size(if(large)25.dp else 18.dp))
+                Text(kind.label,color=if(count>0)Color.White else MediaMuted,style=MaterialTheme.typography.labelLarge)
+            }
+            Text(if(count==0)"未识别"else "${count} 个源",color=if(count>0)MediaAccent else MediaMuted,style=if(large)MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodySmall)
+            if(pending+failed+unverified>0)Text(listOfNotNull(
+                if(pending>0)"${pending} 待适配"else null,if(failed>0)"${failed} 不可用"else null,if(unverified>0)"${unverified} 待连接"else null
+            ).joinToString(" · "),color=Color(0xFFFFCA80),style=MaterialTheme.typography.labelSmall)
         }
-        Text(title,color=Color.White,style=if(compact)MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f),maxLines=2)
-        if(!compact)Icon(Icons.Filled.ChevronRight,null,tint=MediaMuted)
+    }
+    Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Tile(SourceKind.Film,Icons.Filled.Movie,Modifier.weight(1f),true);Tile(SourceKind.Live,Icons.Filled.LiveTv,Modifier.weight(1f),true)}
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Tile(SourceKind.Video,Icons.Filled.PlayCircle,Modifier.weight(1f));Tile(SourceKind.Drama,Icons.Filled.VideoLibrary,Modifier.weight(1f))}
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){Tile(SourceKind.Library,Icons.Filled.Folder,Modifier.weight(1f));Tile(SourceKind.Web,Icons.Filled.Language,Modifier.weight(1f))}
+        if(rows.any{it.kind==SourceKind.Plugin})Tile(SourceKind.Plugin,Icons.Filled.Extension,Modifier.fillMaxWidth())
     }
 }
 @Composable
@@ -569,11 +678,11 @@ private fun SourceCard(row:NetworkItem,favorite:Boolean,onClick:()->Unit){
     val context=LocalContext.current
     val item=row.item
     val live=item.kind==SourceKind.Live
-    if(item.kind==SourceKind.Plugin||item.kind==SourceKind.Web){
+    if(row.state==SourceImportState.Unsupported||row.state==SourceImportState.Failed||item.kind==SourceKind.Plugin||item.kind==SourceKind.Web){
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MediaSurface).clickable(onClick=onClick).padding(12.dp),verticalArrangement=Arrangement.spacedBy(7.dp)){
             Icon(if(item.kind==SourceKind.Web)Icons.Filled.OpenInBrowser else Icons.Filled.Extension,null,tint=MediaAccent,modifier=Modifier.size(28.dp))
             Text(item.title,color=Color.White,style=MaterialTheme.typography.titleSmall,maxLines=2,overflow=TextOverflow.Ellipsis)
-            Text(if(item.kind==SourceKind.Web)"浏览器打开"else item.category+" · 未启用",color=MediaMuted,style=MaterialTheme.typography.labelSmall)
+            Text(when{row.state==SourceImportState.Unsupported->"待适配";row.state==SourceImportState.Failed->"接口不可用";item.kind==SourceKind.Web->"浏览器打开";else->item.category+" · 未启用"},color=MediaMuted,style=MaterialTheme.typography.labelSmall)
         }
         return
     }

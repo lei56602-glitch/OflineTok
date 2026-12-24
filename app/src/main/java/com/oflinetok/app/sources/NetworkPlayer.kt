@@ -50,7 +50,7 @@ import com.oflinetok.app.ui.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal data class NetworkItem(val sourceId:String,val item:SourceMedia,val epg:String="",val fallbackCover:String=""){
+internal data class NetworkItem(val sourceId:String,val item:SourceMedia,val epg:String="",val fallbackCover:String="",val state:SourceImportState=SourceImportState.Ready,val notice:String=""){
     val key get()=sourceId+":"+item.id
 }
 internal data class NetworkPlayRequest(val items:List<NetworkItem>,val start:Int=0,val episodes:Boolean=false)
