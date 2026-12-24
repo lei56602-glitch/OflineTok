@@ -28,7 +28,7 @@ jobs:
       - name: Verify debug build and cover unit tests
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --no-daemon
+          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --tests "*RecoveryPolicyTest" --tests "*NetworkPlaybackProfileTest" --tests "*PhotoPreviewSizeTest" --no-daemon
 
       - name: Build APK
         env:
@@ -41,12 +41,17 @@ jobs:
           fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
-          mv app/build/outputs/apk/release/app-release.apk OflineTok.apk
+          VERSION="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          test -n "$VERSION"
+          APK_NAME="小李视频-${VERSION}.apk"
+          mv app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+          echo "APK_ARTIFACT=小李视频-${VERSION}" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OflineTok-apk
-          path: OflineTok.apk
+          name: ${{ env.APK_ARTIFACT }}
+          path: ${{ env.APK_NAME }}
 
       # The app shows these notes in its update dialog, so list commit titles rather than PR links.
       - name: Write release notes
@@ -61,5 +66,5 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: OflineTok.apk
+          files: ${{ env.APK_NAME }}
           body_path: notes.md

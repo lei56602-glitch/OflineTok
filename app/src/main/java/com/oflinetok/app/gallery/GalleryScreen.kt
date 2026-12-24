@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -51,12 +52,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
+import coil.imageLoader
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -75,6 +80,7 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
     var error by remember { mutableStateOf(false) }
     var albumId by remember { mutableStateOf<String?>(null) }
     var opened by remember { mutableStateOf<Uri?>(null) }
+    val gridState = rememberLazyGridState()
     var manage by remember { mutableStateOf<GalleryPhoto?>(null) }
     var manageMode by remember{mutableStateOf("menu")}
     var accessSheet by remember{mutableStateOf(!permitted)}
@@ -190,11 +196,12 @@ internal fun GalleryScreen(onViewerOpen: (Boolean) -> Unit) {
                     }
                 }
             } else {
-                BatchMediaPanel(shown.map{BatchMedia(it.uri,it.name,it.mimeType)}, onRemoved = { uri ->
+                val batchMedia=remember(shown){shown.map{BatchMedia(it.uri,it.name,it.mimeType)}}
+                BatchMediaPanel(batchMedia, onRemoved = { uri ->
                     photos=photos.filterNot{it.uri==uri}
                     favorites=favorites-uri.toString();favoritePrefs.edit().putStringSet("uris",favorites).apply()
                 }, onRefresh={revision++}, modifier=Modifier.weight(1f).fillMaxWidth(),onSingleAction={uri,mode->shown.firstOrNull{it.uri==uri}?.let{manageMode=mode;manage=it}}) { selected,toggle,gridModifier ->
-                    PhotoGrid(shown,onOpen={opened=it.uri},onManage={manageMode="menu";manage=it},modifier=gridModifier,selected=selected,onToggle=toggle)
+                    PhotoGrid(shown,onOpen={opened=it.uri},onManage={manageMode="menu";manage=it},modifier=gridModifier,selected=selected,onToggle=toggle,state=gridState)
                 }
             }
         }
@@ -232,7 +239,14 @@ internal fun PhotoViewer(
     manageAllowed:Boolean = true,
 ) {
     val context = LocalContext.current
-    val state = rememberPagerState(initialPage = photos.indexOfFirst { it.uri == opened }.coerceAtLeast(0)) { photos.size }
+    val initialPage=remember(photos){photos.indexOfFirst{it.uri==opened}.coerceAtLeast(0)}
+    val state = rememberPagerState(initialPage=initialPage){photos.size}
+    val configuration=LocalConfiguration.current
+    val density=LocalDensity.current
+    val viewport=remember(configuration.screenWidthDp,configuration.screenHeightDp,density.density){
+        with(density){PreviewSize.forViewport(configuration.screenWidthDp.dp.roundToPx(),configuration.screenHeightDp.dp.roundToPx())}
+    }
+    val loader=context.imageLoader
     var chrome by remember { mutableStateOf(false) }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
@@ -251,17 +265,27 @@ internal fun PhotoViewer(
         offset = Offset.Zero
         pageCallback(current)
     }
+    LaunchedEffect(state.settledPage,photos,viewport){
+        // Let the selected image obtain the decoder first, then warm only its immediate neighbours.
+        delay(150)
+        coroutineScope{
+            listOf(state.settledPage-1,state.settledPage+1).mapNotNull{photos.getOrNull(it)}.forEach{photo->
+                launch{loader.execute(photoPreviewRequest(context,photo,viewport,false))}
+            }
+        }
+    }
     BackHandler {
         if (details) details = false
         else if (scale > 1f) { scale = 1f; offset = Offset.Zero }
         else backCallback()
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        HorizontalPager(state = state, userScrollEnabled = scale <= 1.01f, modifier = Modifier.fillMaxSize()) { index ->
+        HorizontalPager(state=state,userScrollEnabled=scale<=1.01f,modifier=Modifier.fillMaxSize(),key={photos[it].uri.toString()}) { index ->
             val photo = photos.getOrNull(index) ?: return@HorizontalPager
             val selected = index == state.settledPage
-            val request = remember(photo.uri, photo.dateModified, photo.size) {
-                ImageRequest.Builder(context).data(photo.uri).size(2048, 2048).crossfade(false).build()
+            val zoomed=selected&&scale>=1.65f
+            val request = remember(photo.uri,photo.dateModified,photo.size,viewport,zoomed){
+                photoPreviewRequest(context,photo,viewport,zoomed)
             }
             Box(Modifier.fillMaxSize()
                 .pointerInput(photo.uri) {

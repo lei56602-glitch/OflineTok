@@ -129,9 +129,9 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
             }
         }
     }
-    fun attach(layout: VLCVideoLayout) {
+    fun attach(layout: VLCVideoLayout,textureView:Boolean=false) {
         if (released || attached) return
-        player.attachViews(layout, null, true, false)
+        player.attachViews(layout, null, true, textureView)
         attached = true
         setDisplayMode(displayMode)
         if (wantedPlaying && !failed) player.play()
@@ -159,10 +159,10 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
 }
 
 @Composable
-internal fun VlcSurface(playback: VlcPlayback, modifier: Modifier = Modifier, onView: (android.view.View) -> Unit = {}) {
-    key(playback){
+internal fun VlcSurface(playback: VlcPlayback, modifier: Modifier = Modifier, textureView:Boolean=false, onView: (android.view.View) -> Unit = {}) {
+    key(playback,textureView){
         AndroidView(
-            factory = { context -> VLCVideoLayout(context).also { playback.attach(it); onView(it) } },
+            factory = { context -> VLCVideoLayout(context).also { playback.attach(it,textureView); onView(it) } },
             onRelease = { playback.detach() },
             modifier = modifier,
         )

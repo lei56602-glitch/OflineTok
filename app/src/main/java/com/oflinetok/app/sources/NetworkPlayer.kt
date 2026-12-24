@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.net.Uri
+import android.view.LayoutInflater
+import com.oflinetok.app.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -197,15 +199,16 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     val context=LocalContext.current
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
-    val decoderChoice=rememberDecodeChoice("network:"+row.key+":"+episode.title)
-    val requestedMode=decoderChoice.mode
-    var autoFallback by remember(line.url,requestedMode){mutableStateOf(false)}
+    val playbackChoice=rememberNetworkPlaybackChoice(row.sourceId,"network:"+row.key+":"+episode.title)
+    val profile=playbackChoice.profile
+    val requestedMode=profile.decode
+    var autoFallback by remember(line.url,profile.engine,requestedMode){mutableStateOf(false)}
     val u=Uri.parse(line.url)
     val autoCompat=u.scheme in setOf("rtsp","rtsps","rtmp","rtmps")||u.lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST
-    val compat=requestedMode!=DecodeMode.Auto||autoFallback||autoCompat
+    val compat=profile.usesVlc(autoCompat,autoFallback)
     var playing by remember(line.url){mutableStateOf(true)}
-    var failed by remember(line.url,compat,requestedMode){mutableStateOf(false)}
-    var ready by remember(line.url,compat,requestedMode){mutableStateOf(false)}
+    var failed by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
+    var ready by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
     val toggleControls by rememberUpdatedState(onToggleControls)
     val interactionCallback by rememberUpdatedState(onInteraction)
     val holdCallback by rememberUpdatedState(onHoldControls)
@@ -220,15 +223,15 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     var restartAt by remember(line.url){mutableLongStateOf(position)}
     val resume=if(live)0L else maxOf(restartAt,position).coerceAtLeast(0)
     val endCallback by rememberUpdatedState(onEnd)
-    val exo=remember(line.url,compat,requestedMode){if(!compat)ExoPlayer.Builder(context).build().apply{
+    val exo=remember(line.url,compat,requestedMode,profile.engine,profile.render){if(!compat)ExoPlayer.Builder(context,networkRenderers(context,requestedMode)).build().apply{
         val u=Uri.parse(line.url)
         val item=MediaItem.Builder().setUri(u)
         val path=u.path.orEmpty().lowercase()
         if(path.endsWith(".m3u8"))item.setMimeType(MimeTypes.APPLICATION_M3U8)
         if(path.endsWith(".mpd"))item.setMimeType(MimeTypes.APPLICATION_MPD)
-        setMediaItem(item.build(),resume);prepare();playWhenReady=true
+        setMediaItem(item.build(),resume);prepare();playWhenReady=playing
     }else null}
-    val vlc=remember(line.url,compat,requestedMode){if(compat)runCatching{
+    val vlc=remember(line.url,compat,requestedMode,profile.engine,profile.render){if(compat)runCatching{
         VlcPlayback(context,Uri.parse(line.url),loop=false,decodeMode=if(requestedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
             .apply{resumeFrom(resume)}
     }.getOrNull()else null}
@@ -244,7 +247,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
                 if(state==Player.STATE_ENDED&&!live){history.edit().remove(resumeKey).apply();endCallback()}
             }
             override fun onPlayerError(error:PlaybackException){
-                if(requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
+                if(profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
             }
         }
         exo?.addListener(listener)
@@ -255,6 +258,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
             exo?.removeListener(listener);exo?.release();vlc?.release()
         }
     }
+    AutoDecodeWatchdog(exo,profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat&&playing&&ready,line.url){rememberPosition();autoFallback=true}
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){playing=false}
     LaunchedEffect(playing,exo,vlc){exo?.playWhenReady=playing;vlc?.setPlaying(playing)}
     LaunchedEffect(speed,aspect,exo,vlc){if(!live){exo?.setPlaybackSpeed(speed);vlc?.setPlaybackRate(speed)};vlc?.setDisplayMode(aspect)}
@@ -266,8 +270,11 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
         }
     }
     Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
-        if(exo!=null)AndroidView(factory={ctx->PlayerView(ctx).apply{useController=false;isClickable=false;player=exo}},update={it.player=exo;it.resizeMode=when(aspect){"铺满"->AspectRatioFrameLayout.RESIZE_MODE_FILL;"裁剪填充"->AspectRatioFrameLayout.RESIZE_MODE_ZOOM;else->AspectRatioFrameLayout.RESIZE_MODE_FIT}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
-        if(vlc!=null)VlcSurface(vlc,Modifier.fillMaxSize())
+        if(exo!=null)key(exo,profile.render){AndroidView(factory={ctx->
+            val view=if(profile.render==NetworkRender.Texture)LayoutInflater.from(ctx).inflate(R.layout.network_texture_player,null,false) as PlayerView else PlayerView(ctx)
+            view.apply{useController=false;isClickable=false;player=exo}
+        },update={it.player=exo;it.resizeMode=when(aspect){"铺满"->AspectRatioFrameLayout.RESIZE_MODE_FILL;"裁剪填充"->AspectRatioFrameLayout.RESIZE_MODE_ZOOM;else->AspectRatioFrameLayout.RESIZE_MODE_FIT}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())}
+        if(vlc!=null)VlcSurface(vlc,Modifier.fillMaxSize(),textureView=profile.render==NetworkRender.Texture)
         Box(Modifier.fillMaxSize().pointerInput(line.url){detectTapGestures(onTap={toggleControls()},onDoubleTap={playing=!playing;interactionCallback()})}
             .pointerInput(timeline,live){
                 if(live||timeline==null)return@pointerInput
@@ -278,7 +285,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
         if(!playing&&!failed&&controlsVisible)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
             Text("当前解码方式或线路无法播放",color=Color.White)
-            TextButton(onClick={decodeDialog=true}){Text("更多 · 解码方式")}
+            TextButton(onClick={decodeDialog=true}){Text("更多 · 播放设置")}
             Button(onClick=onRetryLine){Text("切换线路")}
         }
         AnimatedVisibility(visible=controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
@@ -290,7 +297,7 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
                     Box{
                         IconButton(onClick={settings=true;interactionCallback()}){Icon(Icons.Filled.MoreVert,"更多",tint=Color.White)}
                         DropdownMenu(expanded=settings,onDismissRequest={settings=false}){
-                            DropdownMenuItem(text={Text("解码方式 · "+decoderChoice.mode.label)},onClick={settings=false;decodeDialog=true})
+                            DropdownMenuItem(text={Text("播放设置 · "+profile.engine.label)},onClick={settings=false;decodeDialog=true})
                             if(!live)listOf(.5f,1f,1.5f,2f,3f).forEach{v->DropdownMenuItem(text={Text("$v 倍速")},onClick={speed=v;settings=false})}
                             listOf("原始比例","铺满","裁剪填充").forEach{v->DropdownMenuItem(text={Text(v)},onClick={aspect=v;settings=false})}
                         }
@@ -300,6 +307,5 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
             }
         }
     }
-    if(decodeDialog)DecodeModeDialog(decoderChoice,actualLabel=if(compat)"兼容解码"else"系统",
-        onBeforeChange={rememberPosition()},onDismiss={decodeDialog=false})
+    if(decodeDialog)NetworkPlaybackDialog(playbackChoice,actualEngine=if(compat)"VLC"else"ExoPlayer",onBeforeChange={rememberPosition()},onDismiss={decodeDialog=false})
 }

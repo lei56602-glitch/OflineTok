@@ -114,11 +114,11 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
 
     fun download(info: UpdateInfo) {
         val dir = getApplication<Application>().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-        val name = "OflineTok-${info.version}.apk"
+        val name = "小李视频-${info.version}.apk"
         dir?.listFiles()?.filter { it.name.endsWith(".apk") }?.forEach(File::delete)
 
         val request = DownloadManager.Request(Uri.parse(info.apkUrl))
-            .setTitle("OflineTok ${info.version}")
+            .setTitle("小李视频 ${info.version}")
             .setDescription("正在下载更新")
             .setMimeType(APK_MIME)
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)

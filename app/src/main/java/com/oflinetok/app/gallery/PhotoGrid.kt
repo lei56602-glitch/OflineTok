@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.runtime.Composable
@@ -72,8 +73,8 @@ internal fun PhotoGrid(
     modifier: Modifier = Modifier,
     selected: Set<Uri>? = null,
     onToggle: (Uri)->Unit = {},
+    state:LazyGridState=rememberLazyGridState(),
 ) {
-    val state = rememberLazyGridState()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(104.dp),
         contentPadding=PaddingValues(6.dp),
@@ -85,7 +86,7 @@ internal fun PhotoGrid(
         items(photos, key = { it.uri.toString() }) { value ->
             val context = LocalContext.current
             val request = remember(value.uri, value.dateModified, value.size) {
-                val key = "gallery-photo-thumb|${value.uri}|${value.dateModified}|${value.size}"
+                val key = photoThumbKey(value)
                 ImageRequest.Builder(context)
                     .data(value.uri)
                     .size(320, 320)

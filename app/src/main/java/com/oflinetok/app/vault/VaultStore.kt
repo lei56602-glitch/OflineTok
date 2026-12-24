@@ -95,8 +95,8 @@ internal class VaultStore(context:Context) {
 
     private fun recoveryQuestions(record:JSONObject):List<String>{
         val a=record.getJSONArray("questions")
-        require(a.length()==3)
-        return List(3){a.getString(it)}.also{require(it.all{q->q.isNotBlank()&&q.length<=120})}
+        require(RecoveryPolicy.supports(a.length()))
+        return List(a.length()){a.getString(it)}.also{require(RecoveryPolicy.validQuestions(it))}
     }
     private fun readRecovery():JSONObject{
         val raw=recoveryFile.readFully()
@@ -113,9 +113,8 @@ internal class VaultStore(context:Context) {
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256,"AndroidKeyStore").apply{init(spec)}.generateKey()
     }
     private fun recoveryDerived(answers:List<String>,salt:ByteArray,create:Boolean):ByteArray{
-        require(answers.size==3&&salt.size==16)
+        require(salt.size==16&&RecoveryPolicy.validAnswers(answers))
         val clean=answers.map{it.trim()}
-        require(clean.all{it.length in 8..200}&&clean.distinct().size==3)
         val input=clean.joinToString(""){it.length.toString()+":"+it}.toCharArray()
         val derived=try{derive(input,salt)}finally{input.fill('\u0000')}
         return try{Mac.getInstance("HmacSHA256").run{init(recoveryDeviceKey(create));doFinal(derived)}}
@@ -123,8 +122,18 @@ internal class VaultStore(context:Context) {
     }
     @Synchronized fun setRecovery(master:ByteArray,password:CharArray,questions:List<String>,answers:List<String>){
         verifyPassword(master,password)
+        saveRecovery(master,questions,answers)
+    }
+    /** The first-time setup is entered only after successful password creation.
+     * Never replaces an existing recovery record without verifying the current password.
+     */
+    @Synchronized fun setInitialRecovery(master:ByteArray,questions:List<String>,answers:List<String>){
+        require(configured&&master.size==32&&!recoveryFile.baseFile.exists()&&!File(dir,"recovery.v1.bak").exists())
+        saveRecovery(master,questions,answers)
+    }
+    private fun saveRecovery(master:ByteArray,questions:List<String>,answers:List<String>){
         val q=questions.map{it.trim()}
-        require(q.size==3&&q.distinct().size==3&&q.all{it.isNotBlank()&&it.length<=120})
+        require(q.size==1&&RecoveryPolicy.validQuestions(q)&&answers.size==q.size&&RecoveryPolicy.validAnswers(answers))
         val qs=JSONArray(q)
         val salt=bytes(16);val derived=recoveryDerived(answers,salt,true)
         try{
@@ -144,7 +153,9 @@ internal class VaultStore(context:Context) {
         val count=(recoveryPrefs.getInt("failures",0)+1).coerceAtMost(10)
         val delayMs=(1000L shl count).coerceAtMost(300000L)
         check(recoveryPrefs.edit().putInt("failures",count).putLong("retryAfter",now+delayMs).commit())
-        val qs=JSONArray(recoveryQuestions(record))
+        val questions=recoveryQuestions(record)
+        require(answers.size==questions.size&&RecoveryPolicy.validAnswers(answers))
+        val qs=JSONArray(questions)
         val salt=Base64.decode(record.getString("salt"),Base64.NO_WRAP)
         val wrapped=Base64.decode(record.getString("wrapped"),Base64.NO_WRAP)
         val derived=recoveryDerived(answers,salt,false)
