@@ -730,8 +730,9 @@ private fun VideoPage(
     var adjustmentTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(adjustmentTick) { if (adjustment != null) { delay(1000); adjustment = null } }
     var playbackMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(playbackMenu){if(timeline!=null)holdCallback(playbackMenu)}
-    DisposableEffect(timeline){onDispose{if(timeline!=null)holdCallback(false)}}
+    var decodeDialog by remember(decodeChoice){mutableStateOf(false)}
+    LaunchedEffect(playbackMenu,decodeDialog){if(timeline!=null||decodeChoice!=null)holdCallback(playbackMenu||decodeDialog)}
+    DisposableEffect(timeline,decodeChoice){onDispose{holdCallback(false)}}
     var surfaceRoot by remember(item.id) { mutableStateOf<View?>(null) }
     var capturing by remember { mutableStateOf(false) }
 
@@ -813,11 +814,10 @@ private fun VideoPage(
 
         if(timeline==null&&decodeChoice!=null)Box(Modifier.fillMaxSize().pointerInput(item.id){detectTapGestures(onTap={toggleControls()})})
         if (playError) {
-            Text(
-                "当前解码失败，可切换解码方式",
-                style = overlayText,
-                modifier = Modifier.align(Alignment.Center),
-            )
+            Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
+                Text("当前解码失败，可切换解码方式",style=overlayText)
+                if(decodeChoice!=null)TextButton(onClick={decodeDialog=true}){Text("更多 · 解码方式")}
+            }
         } else if (paused && controlsVisible) {
             Icon(
                 Icons.Filled.PlayArrow,
@@ -907,21 +907,19 @@ private fun VideoPage(
                 label = if (meta.tags.isEmpty()) "标签" else "${meta.tags.size} 个标签",
                 onClick = onEditTags,
             )
-            MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked, onManageFile = onManageFile)
+            MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked, onManageFile = onManageFile,
+                decodeLabel=decodeChoice?.mode?.label,onDecode={decodeDialog=true},onHold={holdCallback(it)})
         }
 
-        }
-        if(decodeChoice!=null&&(controlsVisible||playError)){
-            DecodeModeMenu(decodeChoice,Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=56.dp,end=if(timeline!=null)54.dp else 8.dp),
-                actualLabel=decodeActualLabel,onBeforeChange=onDecodeBeforeChange,onHold=onHoldControls)
         }
         if (controlsVisible && timeline != null) {
             SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter),onInteraction=onInteraction,onHoldControls=onHoldControls)
             Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 56.dp, end = 8.dp)) {
                 IconButton(onClick = { playbackMenu = true }) {
-                    Icon(Icons.Filled.Settings, "播放设置", tint = Color.White)
+                    Icon(if(landscape)Icons.Filled.MoreVert else Icons.Filled.Settings, if(landscape)"更多"else"播放设置", tint = Color.White)
                 }
                 DropdownMenu(expanded = playbackMenu, onDismissRequest = { playbackMenu = false }) {
+                    if(landscape&&decodeChoice!=null)DropdownMenuItem(text={Text("解码方式 · "+decodeChoice.mode.label)},onClick={playbackMenu=false;decodeDialog=true})
                     Text("播放速度", modifier = Modifier.padding(8.dp), style = MaterialTheme.typography.labelMedium)
                     listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f, 2.5f, 3f).forEach { rate ->
                         DropdownMenuItem(text = { Text((if (speed == rate) "✓ " else "") + rate + " 倍") },
@@ -946,6 +944,8 @@ private fun VideoPage(
                 }
             }
         }
+        if(decodeDialog&&decodeChoice!=null)DecodeModeDialog(decodeChoice,actualLabel=decodeActualLabel,
+            onBeforeChange=onDecodeBeforeChange,onDismiss={decodeDialog=false})
         adjustment?.let { text ->
             Text(text, style = overlayText.copy(fontSize = 20.sp),
                 modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = .75f), RoundedCornerShape(8.dp)).padding(12.dp))
@@ -1017,11 +1017,16 @@ private fun AiTagDialog(
 
 /** The ⋮ button: Share and "不再显示此视频". */
 @Composable
-private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: () -> Unit, onManageFile: () -> Unit) {
+private fun MoreActions(blocked: Boolean, onShare: () -> Unit, onToggleBlocked: () -> Unit, onManageFile: () -> Unit,
+    decodeLabel:String?=null,onDecode:()->Unit={},onHold:(Boolean)->Unit={}) {
     var open by remember { mutableStateOf(false) }
+    val hold by rememberUpdatedState(onHold)
+    LaunchedEffect(open){hold(open)}
+    DisposableEffect(Unit){onDispose{hold(false)}}
     Box {
         SideAction(icon = Icons.Filled.MoreVert, tint = Color.White, label = "更多", onClick = { open = true })
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if(decodeLabel!=null)DropdownMenuItem(text={Text("解码方式 · "+decodeLabel)},onClick={open=false;onDecode()})
             DropdownMenuItem(text = { Text("重命名／彻底删除") }, onClick = { open = false; onManageFile() })
             DropdownMenuItem(
                 text = { Text("分享") },

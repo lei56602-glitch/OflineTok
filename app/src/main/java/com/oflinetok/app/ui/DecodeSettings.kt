@@ -61,35 +61,24 @@ internal fun rememberDecodeChoice(identity:String):DecodeChoice{
     return choice
 }
 
-/** A compact top-of-player selector, always hidden with the other playback chrome. */
+/** Opened only from a player's More menu; no permanent decoder chip on the video. */
 @Composable
-internal fun DecodeModeMenu(choice:DecodeChoice,modifier:Modifier=Modifier,actualLabel:String?=null,
-    onBeforeChange:()->Unit={},onHold:(Boolean)->Unit={}){
-    var expanded by remember(choice){mutableStateOf(false)}
-    val hold by rememberUpdatedState(onHold)
-    DisposableEffect(choice){onDispose{if(expanded)hold(false)}}
-    fun close(){expanded=false;hold(false)}
-    Box(modifier){
-        TextButton(onClick={expanded=true;hold(true)},modifier=Modifier
-            .height(36.dp).background(Color.Black.copy(alpha=.52f),RoundedCornerShape(18.dp)),
-            contentPadding=PaddingValues(horizontal=10.dp,vertical=0.dp)){
-            Text(if(choice.mode==DecodeMode.Auto&&actualLabel!=null)"自动 · $actualLabel"else choice.mode.label,
-                color=Color.White,style=MaterialTheme.typography.labelMedium)
-            Icon(Icons.Filled.ArrowDropDown,null,tint=Color.White,modifier=Modifier.size(18.dp))
-        }
-        DropdownMenu(expanded=expanded,onDismissRequest={close()}){
-            Text("当前视频解码",style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(horizontal=16.dp,vertical=6.dp))
+internal fun DecodeModeDialog(choice:DecodeChoice,actualLabel:String?=null,
+    onBeforeChange:()->Unit={},onDismiss:()->Unit){
+    AlertDialog(onDismissRequest=onDismiss,title={Text("解码方式")},
+        text={Column{
+            if(choice.mode==DecodeMode.Auto&&actualLabel!=null)
+                Text("当前使用：$actualLabel",style=MaterialTheme.typography.labelMedium,modifier=Modifier.padding(bottom=6.dp))
             DecodeMode.entries.forEach{mode->
                 DropdownMenuItem(text={Text((if(choice.overrideMode==mode)"✓ "else"")+when(mode){
                     DecodeMode.Auto->"自动选择";DecodeMode.Hardware->"硬件解码";DecodeMode.Software->"软件解码"
-                })},onClick={if(choice.mode!=mode)onBeforeChange();choice.select(mode);close()})
+                })},onClick={if(choice.mode!=mode)onBeforeChange();choice.select(mode);onDismiss()})
             }
-            DropdownMenuItem(text={Text((if(choice.overrideMode==null)"✓ "else"")+"跟随默认（${choice.defaultMode.label}）")},
-                onClick={if(choice.mode!=choice.defaultMode)onBeforeChange();choice.select(null);close()})
+            DropdownMenuItem(text={Text((if(choice.overrideMode==null)"✓ "else"")+"跟随默认（"+choice.defaultMode.label+"）")},
+                onClick={if(choice.mode!=choice.defaultMode)onBeforeChange();choice.select(null);onDismiss()})
             HorizontalDivider()
-            DropdownMenuItem(text={Text("将 ${choice.mode.label} 设为全局默认")},onClick={choice.makeDefault();close()})
-        }
-    }
+            DropdownMenuItem(text={Text("将 "+choice.mode.label+" 设为全局默认")},onClick={choice.makeDefault();onDismiss()})
+        }},confirmButton={TextButton(onClick=onDismiss){Text("关闭")}})
 }
 
 /** Auto mode alone can abandon a decoder that has stopped presenting frames.

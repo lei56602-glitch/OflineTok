@@ -1,6 +1,10 @@
 package com.oflinetok.app.sources
 
 import android.content.Context
+import android.os.CancellationSignal
+import android.view.WindowManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +65,13 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     val prefs=remember{context.getSharedPreferences("source_ui",Context.MODE_PRIVATE)}
     val scope=rememberCoroutineScope()
     var sources by remember{mutableStateOf<List<MediaSource>>(emptyList())}
+    var hiddenIds by remember{mutableStateOf(prefs.getStringSet("hidden_sources",emptySet()).orEmpty().toSet())}
+    var revealHidden by remember{mutableStateOf(false)}
+    var authSignal by remember{mutableStateOf<CancellationSignal?>(null)}
+    val activity=remember(context){HiddenSourceAuth.activity(context)}
+    val visibleSources=remember(sources,hiddenIds,revealHidden){
+        sources.filter{SourceVisibility.allows(it.id,hiddenIds,revealHidden)}
+    }
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var draft by remember{mutableStateOf<SourceDraft?>(null)}
@@ -82,13 +93,55 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     var pageBusy by remember{mutableStateOf(false)}
     var pageError by remember{mutableStateOf<String?>(null)}
     val viewerCallback by rememberUpdatedState(onViewerOpen)
+    fun saveHidden(next:Set<String>){
+        // Persist only IDs, not credentials. A fresh session never restores the reveal state.
+        hiddenIds=next.toSet();prefs.edit().putStringSet("hidden_sources",hiddenIds).apply()
+    }
+    fun lockHidden(){
+        authSignal?.cancel();authSignal=null
+        revealHidden=false
+        // Close every route that could still show a hidden source after relocking.
+        play=null;details=null;draft=null;remove=null;manage=false;filters=false;message=null
+        search="";group="";sourceFilter=null;remoteRows=emptyMap();liveCoverFallbacks=emptyMap()
+        pageError=null
+    }
+    fun toggleHidden(){
+        if(revealHidden){lockHidden();return}
+        if(authSignal!=null)return
+        val host=activity?:run{message="无法调用手机生物识别";return}
+        val signal=CancellationSignal();authSignal=signal
+        HiddenSourceAuth.authenticate(host,signal,onSuccess={
+            if(authSignal===signal&&!signal.isCanceled){authSignal=null;revealHidden=true}
+        },onError={error->
+            if(authSignal===signal){authSignal=null;if(error.isNotBlank())message=error}
+        })
+    }
+    fun markHidden(source:MediaSource,hidden:Boolean){
+        if(!hidden&&!revealHidden)return
+        if(hidden&&!HiddenSourceAuth.available(context)){message="请先在手机设置中录入指纹或人脸，避免隐藏后无法查看";return}
+        saveHidden(if(hidden)hiddenIds+source.id else hiddenIds-source.id)
+        if(hidden)lockHidden()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP){
+        authSignal?.cancel();authSignal=null
+        if(revealHidden)lockHidden()
+    }
+    DisposableEffect(activity,revealHidden){
+        val window=activity?.window
+        val protectedSession=revealHidden
+        val wasSecure=window?.attributes?.flags?.and(WindowManager.LayoutParams.FLAG_SECURE)!=0
+        if(protectedSession)window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose{if(protectedSession&&!wasSecure)window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)}
+    }
+    DisposableEffect(Unit){onDispose{authSignal?.cancel()}}
+
     LaunchedEffect(Unit){sources=withContext(Dispatchers.IO){SourceCatalog.restore(context)};loaded=true}
     LaunchedEffect(play!=null){viewerCallback(play!=null)}
     DisposableEffect(Unit){onDispose{viewerCallback(false)}}
     fun persist(next:List<MediaSource>){
         scope.launch{
             val ok=withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}
-            if(ok.isSuccess)sources=next else message="无法保存播放源： "+ok.exceptionOrNull()?.localizedMessage.orEmpty()
+            if(ok.isSuccess){sources=next;saveHidden(hiddenIds.intersect(next.map{it.id}.toSet()))} else message="无法保存播放源： "+ok.exceptionOrNull()?.localizedMessage.orEmpty()
         }
     }
     fun favorite(item:NetworkItem){
@@ -126,17 +179,18 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             }
             busy=false
             result.onSuccess{(next,imported)->
+                saveHidden(SourceVisibility.afterImport(hiddenIds,d.original?.id,imported.map{it.id}.toSet()))
                 sources=next;remoteRows=emptyMap();pageError=null
-                val first=imported.firstOrNull()?.items?.firstOrNull()?.kind?:imported.firstOrNull()?.kind
+                val first=imported.firstOrNull()?.takeIf{SourceVisibility.allows(it.id,hiddenIds,revealHidden)}?.let{it.items.firstOrNull()?.kind?:it.kind}
                 if(first!=null)mode=first
                 if(mode!=null)prefs.edit().putString("kind",mode?.name).apply()
                 group="";sourceFilter=null;search=""
-            }.onFailure{message="导入失败： "+(it.localizedMessage?:"无法识别此接口");draft=d}
+            }.onFailure{if(d.original==null||SourceVisibility.allows(d.original.id,hiddenIds,revealHidden)){message="导入失败： "+(it.localizedMessage?:"无法识别此接口");draft=d}}
         }
     }
-    val kinds=remember(sources){SourceKind.entries.filter{k->sources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
+    val kinds=remember(visibleSources){SourceKind.entries.filter{k->visibleSources.any{s->s.kind==k||s.items.any{it.kind==k}}}}
     val currentKind=mode?.takeIf{it in kinds}?:kinds.firstOrNull()
-    val activeSources=remember(sources,currentKind,sourceFilter){sources.filter{s->(sourceFilter==null||sourceFilter==s.id)&&(s.kind==currentKind||s.items.any{it.kind==currentKind})}}
+    val activeSources=remember(visibleSources,currentKind,sourceFilter){visibleSources.filter{s->(sourceFilter==null||sourceFilter==s.id)&&(s.kind==currentKind||s.items.any{it.kind==currentKind})}}
     LaunchedEffect(activeSources,currentKind,remoteRows){
         if(currentKind==SourceKind.Live){
             for(source in activeSources){
@@ -192,7 +246,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     }
     val hasNext=activeSources.any{s->s.cms&&(remoteRows[s.id]?:s).let{it.page<it.pageCount}}
     fun open(item:NetworkItem){
-        if(busy)return
+        if(busy||!SourceVisibility.allows(item.sourceId,hiddenIds,revealHidden))return
         if(item.item.kind==SourceKind.Plugin){message=item.item.description;return}
         if(item.item.kind==SourceKind.Web){
             val address=item.item.externalUrl
@@ -208,7 +262,9 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             scope.launch{
                 val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item)}}
                 busy=false
-                resolved.onSuccess{details=item.copy(item=it)}.onFailure{message=it.localizedMessage?:"无法读取剧集"}
+                if(SourceVisibility.allows(item.sourceId,hiddenIds,revealHidden)){
+                    resolved.onSuccess{details=item.copy(item=it)}.onFailure{message=it.localizedMessage?:"无法读取剧集"}
+                }
             }
         }else{
             val playable=shown.filter{it.item.episodes.isNotEmpty()}
@@ -222,13 +278,15 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     Column(Modifier.fillMaxSize().background(MediaBackground).statusBarsPadding()){
         Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
             Text("播放源",color=Color.White,fontSize=28.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-            if(sources.isNotEmpty()){
+            MediaRoundAction(if(revealHidden)Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                if(revealHidden)"隐藏私有源"else"显示隐藏源",::toggleHidden,active=revealHidden,enabled=loaded&&authSignal==null)
+            if(visibleSources.isNotEmpty()){
                 MediaRoundAction(Icons.Filled.Search,"搜索",{searchOpen=!searchOpen},active=searchOpen)
                 MediaRoundAction(Icons.Filled.Star,"收藏",{favoritesOnly=!favoritesOnly},active=favoritesOnly)
                 MediaRoundAction(Icons.Filled.Settings,"管理播放源",{manage=true})
             }
         }
-        AnimatedVisibility(searchOpen&&sources.isNotEmpty()){
+        AnimatedVisibility(searchOpen&&visibleSources.isNotEmpty()){
             MediaSearch(search,{search=it},Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),"搜索影视、频道或视频")
         }
         // Keep the entry cards in the same composition; animate size and placement only
@@ -237,7 +295,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             if(!loaded){
                 Box(Modifier.fillMaxWidth().height(120.dp),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
             }else{
-                AnimatedContent(targetState=sources.isNotEmpty(),transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(130))},label="sourceEntries"){compact->
+                AnimatedContent(targetState=visibleSources.isNotEmpty(),transitionSpec={fadeIn(tween(220)) togetherWith fadeOut(tween(130))},label="sourceEntries"){compact->
                     if(compact)Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         SourceEntry("添加网络源",Icons.Filled.Link,true,Modifier.weight(1f),busy){draft=SourceDraft()}
                         SourceEntry("导入播放源",Icons.Filled.FileOpen,true,Modifier.weight(1f),busy){picker.launch(arrayOf("*/*"))}
@@ -250,7 +308,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
             }
         }
         if(busy||pageBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
-        if(sources.isEmpty()){
+        if(visibleSources.isEmpty()){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 if(loaded)Column(horizontalAlignment=Alignment.CenterHorizontally){Icon(Icons.Filled.LiveTv,null,tint=MediaMuted,modifier=Modifier.size(54.dp));Spacer(Modifier.height(8.dp));Text("暂无播放源",color=MediaMuted)}
             }
@@ -267,7 +325,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
                     MediaRoundAction(Icons.Filled.FilterList,"筛选来源",{filters=true},active=sourceFilter!=null)
                     DropdownMenu(expanded=filters,onDismissRequest={filters=false}){
                         DropdownMenuItem(text={Text("全部来源")},onClick={sourceFilter=null;filters=false;group=""})
-                        sources.filter{s->s.items.any{it.kind==currentKind}}.forEach{s->DropdownMenuItem(text={Text(s.name)},onClick={sourceFilter=s.id;filters=false;group=""})}
+                        visibleSources.filter{s->s.items.any{it.kind==currentKind}}.forEach{s->DropdownMenuItem(text={Text(s.name)},onClick={sourceFilter=s.id;filters=false;group=""})}
                     }
                 }
             }
@@ -329,15 +387,28 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
     if(manage){
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
         ModalBottomSheet(onDismissRequest={manage=false},sheetState=sheet,containerColor=MediaSurface){
-            Text("管理播放源",style=MaterialTheme.typography.titleLarge,modifier=Modifier.padding(horizontal=20.dp),color=Color.White)
+            Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("管理播放源",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f),color=Color.White)
+                TextButton(enabled=authSignal==null,onClick=::toggleHidden){
+                    Icon(if(revealHidden)Icons.Filled.Visibility else Icons.Filled.VisibilityOff,null,modifier=Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp));Text(if(revealHidden)"隐藏私有源"else"显示隐藏源")
+                }
+            }
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
-                items(sources,key={it.id}){s->
-                    ListItem(headlineContent={Text(s.name)},supportingContent={Text(s.items.size.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、"))},
-                        leadingContent={Icon(Icons.Filled.Dns,null,tint=MediaAccent)},
-                        trailingContent={Row{
-                            if(s.url.isNotBlank())IconButton(enabled=!busy,onClick={manage=false;submit(SourceDraft(s,s.name,s.url,s.kind))}){Icon(Icons.Filled.Refresh,"更新播放源")}
-                            IconButton(enabled=!busy,onClick={manage=false;draft=SourceDraft(s,s.name,s.url,s.kind)}){Icon(Icons.Filled.Edit,"编辑")}
-                            IconButton(enabled=!busy,onClick={manage=false;remove=s}){Icon(Icons.Filled.Delete,"删除")}
+                items(visibleSources,key={it.id}){s->
+                    val hidden=s.id in hiddenIds
+                    var actions by remember(s.id){mutableStateOf(false)}
+                    ListItem(headlineContent={Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis)},
+                        supportingContent={Text((if(hidden)"已隐藏 · "else"")+s.items.size.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、"))},
+                        leadingContent={Icon(if(hidden)Icons.Filled.Lock else Icons.Filled.Dns,null,tint=MediaAccent)},
+                        trailingContent={Box{
+                            IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}
+                            DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
+                                if(s.url.isNotBlank())DropdownMenuItem(text={Text("更新播放源")},leadingIcon={Icon(Icons.Filled.Refresh,null)},onClick={actions=false;manage=false;submit(SourceDraft(s,s.name,s.url,s.kind))})
+                                DropdownMenuItem(text={Text("编辑播放源")},leadingIcon={Icon(Icons.Filled.Edit,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,s.url,s.kind)})
+                                DropdownMenuItem(text={Text(if(hidden)"取消隐藏"else"隐藏此源")},leadingIcon={Icon(if(hidden)Icons.Filled.Visibility else Icons.Filled.VisibilityOff,null)},onClick={actions=false;markHidden(s,!hidden)})
+                                DropdownMenuItem(text={Text("删除播放源",color=MaterialTheme.colorScheme.error)},leadingIcon={Icon(Icons.Filled.Delete,null)},onClick={actions=false;manage=false;remove=s})
+                            }
                         }})
                 }
             }

@@ -212,7 +212,8 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     var speed by remember{mutableFloatStateOf(1f)}
     var aspect by remember{mutableStateOf("原始比例")}
     var settings by remember{mutableStateOf(false)}
-    LaunchedEffect(settings){holdCallback(settings)}
+    var decodeDialog by remember{mutableStateOf(false)}
+    LaunchedEffect(settings,decodeDialog){holdCallback(settings||decodeDialog)}
     DisposableEffect(Unit){onDispose{holdCallback(false)}}
     var position by remember(line.url){mutableLongStateOf(if(live)0L else history.getLong(resumeKey,0L))}
     var duration by remember(line.url){mutableLongStateOf(0L)}
@@ -277,11 +278,8 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
         if(!playing&&!failed&&controlsVisible)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
             Text("当前解码方式或线路无法播放",color=Color.White)
-            if(requestedMode!=DecodeMode.Software)TextButton(onClick={rememberPosition();decoderChoice.select(DecodeMode.Software)}){Text("改用软解")}
+            TextButton(onClick={decodeDialog=true}){Text("更多 · 解码方式")}
             Button(onClick=onRetryLine){Text("切换线路")}
-        }
-        AnimatedVisibility(visible=controlsVisible||failed,modifier=Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=58.dp,end=10.dp),enter=fadeIn(),exit=fadeOut()){
-            DecodeModeMenu(decoderChoice,actualLabel=if(compat)"软解"else"系统",onBeforeChange={rememberPosition()},onHold={holdCallback(it)})
         }
         AnimatedVisibility(visible=controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
             Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.78f)))).navigationBarsPadding().padding(horizontal=12.dp,vertical=4.dp)){
@@ -290,8 +288,9 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
                     IconButton(onClick={playing=!playing;interactionCallback()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,"播放暂停",tint=Color.White)}
                     Spacer(Modifier.weight(1f))
                     Box{
-                        IconButton(onClick={settings=true}){Icon(Icons.Filled.Settings,"播放设置",tint=Color.White)}
+                        IconButton(onClick={settings=true;interactionCallback()}){Icon(Icons.Filled.MoreVert,"更多",tint=Color.White)}
                         DropdownMenu(expanded=settings,onDismissRequest={settings=false}){
+                            DropdownMenuItem(text={Text("解码方式 · "+decoderChoice.mode.label)},onClick={settings=false;decodeDialog=true})
                             if(!live)listOf(.5f,1f,1.5f,2f,3f).forEach{v->DropdownMenuItem(text={Text("$v 倍速")},onClick={speed=v;settings=false})}
                             listOf("原始比例","铺满","裁剪填充").forEach{v->DropdownMenuItem(text={Text(v)},onClick={aspect=v;settings=false})}
                         }
@@ -301,4 +300,6 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
             }
         }
     }
+    if(decodeDialog)DecodeModeDialog(decoderChoice,actualLabel=if(compat)"兼容解码"else"系统",
+        onBeforeChange={rememberPosition()},onDismiss={decodeDialog=false})
 }

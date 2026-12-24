@@ -28,7 +28,7 @@ jobs:
       - name: Verify debug build and cover unit tests
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --no-daemon
+          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --no-daemon
 
       - name: Build APK
         env:

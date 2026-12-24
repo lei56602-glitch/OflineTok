@@ -30,7 +30,8 @@ import com.oflinetok.app.ui.VlcPlayback
 import com.oflinetok.app.ui.VlcSurface
 import com.oflinetok.app.ui.COMPAT_FIRST
 import com.oflinetok.app.ui.DecodeMode
-import com.oflinetok.app.ui.DecodeModeMenu
+import com.oflinetok.app.ui.DecodeModeDialog
+import androidx.compose.material.icons.filled.MoreVert
 import com.oflinetok.app.ui.rememberDecodeChoice
 import com.oflinetok.app.ui.AutoDecodeWatchdog
 import com.oflinetok.app.ui.ExoTimeline
@@ -128,6 +129,9 @@ private fun VaultVideoPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,mo
     var duration by remember(entry.id){mutableLongStateOf(0L)}
     var failed by remember(entry.id,useVlc,requested){mutableStateOf(false)}
     var ready by remember(entry.id,useVlc,requested){mutableStateOf(false)}
+    var decodeDialog by remember(entry.id){mutableStateOf(false)}
+    LaunchedEffect(decodeDialog){hold(decodeDialog)}
+    DisposableEffect(entry.id){onDispose{hold(false)}}
     // A fresh in-memory copy is owned by each decoder; switching never writes a plaintext file.
     val secret=remember(entry.id,useVlc,requested){key.copyOf()}
     val player=remember(entry.id,useVlc,requested){
@@ -190,18 +194,16 @@ private fun VaultVideoPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,mo
         }
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
             Text("当前解码方式无法播放",color=Color.White)
-            if(requested!=DecodeMode.Software)TextButton(onClick={capturePosition();choice.select(DecodeMode.Software)}){
-                Text("改用软解")
-            }
-        }
-        AnimatedVisibility(controlsVisible||failed,modifier=Modifier.align(Alignment.TopEnd).padding(top=58.dp,end=10.dp),enter=fadeIn(),exit=fadeOut()){
-            DecodeModeMenu(choice,actualLabel=if(useVlc)"软解"else"系统",onBeforeChange={capturePosition()},onHold={hold(it)})
+            TextButton(onClick={decodeDialog=true}){Text("更多 · 解码方式")}
         }
         if(timeline!=null)AnimatedVisibility(controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
             Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.8f)))).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={playing=!playing;interaction()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,if(playing)"暂停"else"播放",tint=Color.White)}
                 MediaSeekControl(position,duration,{target->position=target;resumeAt=target;timeline.seekTo(target);interaction()},Modifier.weight(1f),onScrubbingChanged={hold(it)})
+                IconButton(onClick={decodeDialog=true;interaction()}){Icon(Icons.Filled.MoreVert,"更多",tint=Color.White)}
             }
         }
     }
+    if(decodeDialog)DecodeModeDialog(choice,actualLabel=if(useVlc)"兼容解码"else"系统",
+        onBeforeChange={capturePosition()},onDismiss={decodeDialog=false})
 }
