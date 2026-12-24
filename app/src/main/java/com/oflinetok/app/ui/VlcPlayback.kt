@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.exoplayer.ExoPlayer
@@ -16,7 +17,7 @@ import org.videolan.libvlc.util.VLCVideoLayout
 internal val COMPAT_FIRST = setOf(
     "avi", "wmv", "asf", "rm", "rmvb", "mpg", "mpeg", "mpe", "vob", "flv",
     "f4v", "divx", "xvid", "mxf", "dv", "gxf", "m1v", "m2v", "ogv", "nut",
-    "amv", "nsv", "roq", "y4m", "ps", "m2p", "h264", "h265", "hevc", "avc", "mts", "m2ts", "m2t",
+    "amv", "nsv", "roq", "y4m", "ps", "m2p", "h264", "h265", "hevc", "avc", "ts", "mts", "m2ts", "m2t",
 )
 internal interface PlaybackTimeline {
     val duration: Long
@@ -38,7 +39,8 @@ private object SharedVlcEngine{
 }
 
 /** All per-media VLC resources, including the descriptor, are owned by one current page. */
-internal class VlcPlayback(private val context: Context, private val uri: Uri, secureDescriptor: ParcelFileDescriptor? = null, private val loop: Boolean = true) : PlaybackTimeline {
+internal class VlcPlayback(private val context: Context, private val uri: Uri, secureDescriptor: ParcelFileDescriptor? = null, private val loop: Boolean = true,
+    private val decodeMode:DecodeMode=DecodeMode.Software) : PlaybackTimeline {
     private val lib = SharedVlcEngine.get(context)
     private val player = MediaPlayer(lib)
     private var descriptor: ParcelFileDescriptor? = null
@@ -49,13 +51,11 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
     private var resumeAt = 0L
     private var playbackRate = 1f
     private var displayMode = "原始比例"
-    private var softwareRetry=false
-    private val main=android.os.Handler(android.os.Looper.getMainLooper())
-    private val local=uri.scheme=="file"||uri.scheme=="content"||secureDescriptor!=null
+     private val local=uri.scheme=="file"||uri.scheme=="content"||secureDescriptor!=null
     init {
         try{
             descriptor=secureDescriptor?:if(uri.scheme=="content")requireNotNull(context.contentResolver.openFileDescriptor(uri,"r"))else null
-            configureMedia(hardware=true)
+            configureMedia(hardware=decodeMode==DecodeMode.Hardware)
         }catch(e:Throwable){release();throw e}
     }
 
@@ -67,10 +67,11 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
             else->{require(uri.scheme=="file");Media(lib,requireNotNull(uri.path))}
         }
         try{
-            // Prefer MediaCodec without forcing hardware on unsupported devices.
-            media.setHWDecoderEnabled(hardware,false)
-            // Keep local startup buffers short; do not use a local-file buffer for network streams.
-            if(local)media.addOption(":file-caching=200")
+            // Explicit hardware choice follows VLC's hardware-acceleration mode. The automatic
+            // compatibility path uses software; don't force the failing device codec into it.
+            media.setHWDecoderEnabled(hardware,hardware)
+            // Avoid starving hardware decoders that need preroll; retain VLC's own HW buffer.
+            if(local&&!hardware)media.addOption(":file-caching=300")
             if(loop)media.addOption(":input-repeat=-1")
             player.setMedia(media)
         }finally{media.release()}
@@ -119,20 +120,7 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
                         onReady()
                     } else if (event.type == MediaPlayer.Event.Vout) onReady()
                 }
-                MediaPlayer.Event.EncounteredError -> {
-                    if(!softwareRetry){
-                        softwareRetry=true
-                        val position=maxOf(resumeAt,currentPosition)
-                        main.post{
-                            if(!released){
-                                try{
-                                    player.stop();configureMedia(hardware=false);resumeAt=position
-                                    if(attached&&wantedPlaying)player.play()
-                                }catch(_:Throwable){failed=true;onFailure()}
-                            }
-                        }
-                    }else{failed=true;onFailure()}
-                }
+                MediaPlayer.Event.EncounteredError -> { failed=true;onFailure() }
                 MediaPlayer.Event.EndReached -> if (!loop) onEnded() else if (wantedPlaying && !failed) {
                     // Most media loop using input-repeat. Restart if the demuxer reports EOF.
                     player.stop()
@@ -172,9 +160,11 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
 
 @Composable
 internal fun VlcSurface(playback: VlcPlayback, modifier: Modifier = Modifier, onView: (android.view.View) -> Unit = {}) {
-    AndroidView(
-        factory = { context -> VLCVideoLayout(context).also { playback.attach(it); onView(it) } },
-        onRelease = { playback.detach() },
-        modifier = modifier,
-    )
+    key(playback){
+        AndroidView(
+            factory = { context -> VLCVideoLayout(context).also { playback.attach(it); onView(it) } },
+            onRelease = { playback.detach() },
+            modifier = modifier,
+        )
+    }
 }

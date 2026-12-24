@@ -198,10 +198,15 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     val context=LocalContext.current
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
-    var compat by remember(line.url){mutableStateOf(Uri.parse(line.url).scheme in setOf("rtsp","rtsps","rtmp","rtmps")||Uri.parse(line.url).lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST)}
+    val decoderChoice=rememberDecodeChoice("network:"+row.key+":"+episode.title)
+    val requestedMode=decoderChoice.mode
+    var autoFallback by remember(line.url,requestedMode){mutableStateOf(false)}
+    val u=Uri.parse(line.url)
+    val autoCompat=u.scheme in setOf("rtsp","rtsps","rtmp","rtmps")||u.lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST
+    val compat=requestedMode!=DecodeMode.Auto||autoFallback||autoCompat
     var playing by remember(line.url){mutableStateOf(true)}
-    var failed by remember(line.url,compat){mutableStateOf(false)}
-    var ready by remember(line.url,compat){mutableStateOf(false)}
+    var failed by remember(line.url,compat,requestedMode){mutableStateOf(false)}
+    var ready by remember(line.url,compat,requestedMode){mutableStateOf(false)}
     val toggleControls by rememberUpdatedState(onToggleControls)
     val interactionCallback by rememberUpdatedState(onInteraction)
     val holdCallback by rememberUpdatedState(onHoldControls)
@@ -210,11 +215,12 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     var settings by remember{mutableStateOf(false)}
     LaunchedEffect(settings){holdCallback(settings)}
     DisposableEffect(Unit){onDispose{holdCallback(false)}}
-    var position by remember(line.url){mutableLongStateOf(0L)}
+    var position by remember(line.url){mutableLongStateOf(if(live)0L else history.getLong(resumeKey,0L))}
     var duration by remember(line.url){mutableLongStateOf(0L)}
-    val resume=if(live)0L else history.getLong(resumeKey,0L)
+    var restartAt by remember(line.url){mutableLongStateOf(position)}
+    val resume=if(live)0L else maxOf(restartAt,position).coerceAtLeast(0)
     val endCallback by rememberUpdatedState(onEnd)
-    val exo=remember(line.url,compat){if(!compat)ExoPlayer.Builder(context).build().apply{
+    val exo=remember(line.url,compat,requestedMode){if(!compat)ExoPlayer.Builder(context).build().apply{
         val u=Uri.parse(line.url)
         val item=MediaItem.Builder().setUri(u)
         val path=u.path.orEmpty().lowercase()
@@ -222,15 +228,24 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
         if(path.endsWith(".mpd"))item.setMimeType(MimeTypes.APPLICATION_MPD)
         setMediaItem(item.build(),resume);prepare();playWhenReady=true
     }else null}
-    val vlc=remember(line.url,compat){if(compat)runCatching{VlcPlayback(context,Uri.parse(line.url),loop=false).apply{resumeFrom(resume)}}.getOrNull()else null}
+    val vlc=remember(line.url,compat,requestedMode){if(compat)runCatching{
+        VlcPlayback(context,Uri.parse(line.url),loop=false,decodeMode=if(requestedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
+            .apply{resumeFrom(resume)}
+    }.getOrNull()else null}
     val timeline=remember(exo,vlc){vlc?:exo?.let{ExoTimeline(it)}}
+    fun rememberPosition(){
+        restartAt=if(live)0L else (timeline?.currentPosition?:position).coerceAtLeast(0L)
+        position=restartAt
+    }
     DisposableEffect(exo,vlc){
         val listener=object:Player.Listener{
             override fun onPlaybackStateChanged(state:Int){
                 ready=state==Player.STATE_READY
                 if(state==Player.STATE_ENDED&&!live){history.edit().remove(resumeKey).apply();endCallback()}
             }
-            override fun onPlayerError(error:PlaybackException){if(!compat)compat=true else failed=true}
+            override fun onPlayerError(error:PlaybackException){
+                if(requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
+            }
         }
         exo?.addListener(listener)
         vlc?.observe(onReady={ready=true},onFailure={failed=true},onAspect={},onEnded={if(!live){history.edit().remove(resumeKey).apply();endCallback()}})
@@ -244,7 +259,11 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
     LaunchedEffect(playing,exo,vlc){exo?.playWhenReady=playing;vlc?.setPlaying(playing)}
     LaunchedEffect(speed,aspect,exo,vlc){if(!live){exo?.setPlaybackSpeed(speed);vlc?.setPlaybackRate(speed)};vlc?.setDisplayMode(aspect)}
     LaunchedEffect(timeline){
-        while(timeline!=null){position=timeline.currentPosition.coerceAtLeast(0);duration=timeline.duration.coerceAtLeast(0);delay(400)}
+        while(timeline!=null){
+            val p=timeline.currentPosition.coerceAtLeast(0)
+            if(ready||p>0){position=p;restartAt=p}
+            duration=timeline.duration.coerceAtLeast(0);delay(250)
+        }
     }
     Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
         if(exo!=null)AndroidView(factory={ctx->PlayerView(ctx).apply{useController=false;isClickable=false;player=exo}},update={it.player=exo;it.resizeMode=when(aspect){"铺满"->AspectRatioFrameLayout.RESIZE_MODE_FILL;"裁剪填充"->AspectRatioFrameLayout.RESIZE_MODE_ZOOM;else->AspectRatioFrameLayout.RESIZE_MODE_FIT}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
@@ -258,8 +277,12 @@ private fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,h
         if(!ready&&!failed)CircularProgressIndicator(color=MediaAccent)
         if(!playing&&!failed&&controlsVisible)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
-            Text("当前线路无法播放",color=Color.White)
+            Text("当前解码方式或线路无法播放",color=Color.White)
+            if(requestedMode!=DecodeMode.Software)TextButton(onClick={rememberPosition();decoderChoice.select(DecodeMode.Software)}){Text("改用软解")}
             Button(onClick=onRetryLine){Text("切换线路")}
+        }
+        AnimatedVisibility(visible=controlsVisible||failed,modifier=Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=58.dp,end=10.dp),enter=fadeIn(),exit=fadeOut()){
+            DecodeModeMenu(decoderChoice,actualLabel=if(compat)"软解"else"系统",onBeforeChange={rememberPosition()},onHold={holdCallback(it)})
         }
         AnimatedVisibility(visible=controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
             Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.78f)))).navigationBarsPadding().padding(horizontal=12.dp,vertical=4.dp)){

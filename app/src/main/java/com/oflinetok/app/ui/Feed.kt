@@ -394,6 +394,11 @@ private fun VideoFeed(
     var compatReady by remember { mutableStateOf(false) }
     var compatFailed by remember { mutableStateOf(false) }
     var startupAt by remember { mutableLongStateOf(0L) }
+    var loadedMode by remember{mutableStateOf(DecodeMode.Auto)}
+    var loadedIdentity by remember{mutableStateOf<String?>(null)}
+    var activeResume by remember{mutableLongStateOf(0L)}
+    var generation by remember{mutableIntStateOf(0)}
+    var pendingResume by remember{mutableStateOf<Pair<String,Long>?>(null)}
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -410,7 +415,7 @@ private fun VideoFeed(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (loadedPage >= 0) compatPage = loadedPage
+                if (loadedPage >= 0&&loadedMode==DecodeMode.Auto){activeResume=player.currentPosition.coerceAtLeast(0);compatPage=loadedPage}
             }
         }
         player.addListener(listener)
@@ -420,6 +425,9 @@ private fun VideoFeed(
     val pagerState = rememberPagerState(initialPage.coerceAtLeast(0)) { shown.size }
     val settledPage = pagerState.settledPage
     val current = shown.getOrNull(settledPage)
+    val identity="local:"+current?.uri.toString()
+    val decodeChoice=rememberDecodeChoice(identity)
+    val requestedMode=decodeChoice.mode
     var userPaused by remember { mutableStateOf(false) }
     val settings = remember { context.getSharedPreferences("player_settings", android.content.Context.MODE_PRIVATE) }
     var speed by remember { mutableFloatStateOf(settings.getFloat("speed", 1f)) }
@@ -430,10 +438,15 @@ private fun VideoFeed(
         snapshotFlow { pagerState.settledPage }.collect { onPageSettled(it, shownCount) }
     }
 
-    LaunchedEffect(settledPage, current?.id) {
+    LaunchedEffect(settledPage,current?.id,current?.uri,requestedMode) {
+        val sameClip=loadedIdentity==identity
+        val previousPosition=pendingResume?.takeIf{it.first==identity}?.second
+            ?:if(sameClip&&loadedVideo?.id==current?.id)player.currentPosition.coerceAtLeast(0)else null
         loadedVideo?.let { video -> vm.savePlaybackPosition(video, player.currentPosition, player.duration) }
         loadedVideo = null
-        userPaused = false
+        if(!sameClip)userPaused=false
+        pendingResume=null;loadedIdentity=identity;loadedMode=requestedMode;generation++
+        activeResume=previousPosition?:current?.let(vm::resumePosition)?:0L
         loadedPage = settledPage
         renderedPage = -1
         errorPage = -1
@@ -445,7 +458,7 @@ private fun VideoFeed(
         preloadIndex.set(settledPage)
         preload.setCurrentPlayingIndex(settledPage)
         if (current != null) {
-            if (current.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||current.id in preferCompat) {
+            if (requestedMode!=DecodeMode.Auto||current.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||current.id in preferCompat) {
                 player.stop()
                 player.clearMediaItems()
                 compatPage = settledPage
@@ -453,8 +466,8 @@ private fun VideoFeed(
                 loadedVideo = current
                 val media=ensureSource(current,settledPage)
                 val source=preload.getMediaSource(media)
-                if(source!=null)player.setMediaSource(source,vm.resumePosition(current))
-                else player.setMediaItem(media,vm.resumePosition(current))
+                if(source!=null)player.setMediaSource(source,activeResume)
+                else player.setMediaItem(media,activeResume)
                 player.prepare()
             }
         } else {
@@ -462,7 +475,7 @@ private fun VideoFeed(
         }
     }
 
-    LaunchedEffect(settledPage,current?.id,shown.size,active){
+    LaunchedEffect(settledPage,current?.id,shown.size,active,decodeChoice.defaultMode,requestedMode){
         preloadEnabled.set(active)
         preloadIndex.set(settledPage)
         preload.setCurrentPlayingIndex(settledPage)
@@ -470,7 +483,8 @@ private fun VideoFeed(
         for(index in (settledPage-1)..(settledPage+1)){
             val video=shown.getOrNull(index)?:continue
             if(index!=settledPage&&!active)continue
-            if(video.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||video.id in preferCompat)continue
+            if(effectiveDecodeMode(context,"local:"+video.uri)!=DecodeMode.Auto||
+                video.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||video.id in preferCompat)continue
             wanted+=ensureSource(video,index)
         }
         // The currently attached source must outlive the decoder. Evict only detached neighbours.
@@ -479,7 +493,8 @@ private fun VideoFeed(
         preload.invalidate()
         if(active){
             val neighbours=listOf(settledPage-1,settledPage+1).mapNotNull{shown.getOrNull(it)}
-                .filter{it.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||it.id in preferCompat}
+                .filter{effectiveDecodeMode(context,"local:"+it.uri)!=DecodeMode.Auto||
+                    it.fileName.substringAfterLast('.').lowercase() in COMPAT_FIRST||it.id in preferCompat}
             if(neighbours.isNotEmpty()){
                 delay(300)
                 withContext(Dispatchers.IO){
@@ -495,20 +510,12 @@ private fun VideoFeed(
             }
         }
     }
-    // A malformed or uncommon TS can stall without delivering an explicit decoder error.
-    // Give Media3's accelerated parser a chance, then switch to the compatible engine once.
-    LaunchedEffect(current?.id,loadedPage,renderedPage,compatPage,active){
-        val ext=current?.fileName?.substringAfterLast('.')?.lowercase()
-        if(active&&current!=null&&ext in setOf("ts","mts","m2ts","m2t")&&
-            loadedPage==settledPage&&renderedPage!=settledPage&&compatPage!=settledPage){
-            delay(1800)
-            if(renderedPage!=settledPage&&compatPage!=settledPage)compatPage=settledPage
-        }
-    }
-
-    val useCompat = current != null && compatPage == settledPage && loadedPage == settledPage
-    val compatible = remember(useCompat, current?.id, current?.uri) {
-        if (useCompat && current != null) runCatching { VlcPlayback(context, current.uri).apply { resumeFrom(vm.resumePosition(current)) } }.getOrNull() else null
+    val useCompat = current != null && loadedIdentity==identity && compatPage == settledPage && loadedPage == settledPage
+    val compatible = remember(useCompat,current?.id,current?.uri,loadedMode,generation) {
+        if(useCompat&&current!=null)runCatching{
+            VlcPlayback(context,current.uri,decodeMode=if(loadedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
+                .apply{resumeFrom(activeResume)}
+        }.getOrNull()else null
     }
     DisposableEffect(compatible) {
         onDispose {
@@ -528,7 +535,7 @@ private fun VideoFeed(
             compatible?.observe(
                 onReady = {
                     if(!compatReady){
-                        current?.let{preferCompat.add(it.id)}
+                        if(loadedMode==DecodeMode.Auto)current?.let{preferCompat.add(it.id)}
                         android.util.Log.d("XiaoLiPlayback","VLC first frame "+(android.os.SystemClock.elapsedRealtime()-startupAt)+" ms")
                     }
                     compatReady = true
@@ -547,7 +554,12 @@ private fun VideoFeed(
     val exoTimeline = remember(player) { ExoTimeline(player) }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val resumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
-    LaunchedEffect(active, resumed, userPaused, tagEditorFor, useCompat, compatible, compatFailed) {
+    AutoDecodeWatchdog(player,active&&resumed&&!userPaused&&tagEditorFor==null&&current!=null&&
+        loadedMode==DecodeMode.Auto&&!useCompat&&loadedPage==settledPage,identity){
+        activeResume=player.currentPosition.coerceAtLeast(0)
+        compatPage=settledPage
+    }
+    LaunchedEffect(active, resumed, userPaused, tagEditorFor, useCompat, compatible, compatFailed,generation) {
         val playing = active && resumed && !userPaused && tagEditorFor == null
         player.playWhenReady = playing && !useCompat
         compatible?.setPlaying(playing && !compatFailed)
@@ -592,6 +604,11 @@ private fun VideoFeed(
                 videoAspect = if (isCurrent) videoAspect else 0f,
                 onToggleControls = onToggleControls,
                 onToggleLandscape = onToggleLandscape,
+                decodeChoice=if(isCurrent)decodeChoice else null,
+                decodeActualLabel=if(useCompat)"软解"else"系统",
+                onDecodeBeforeChange={
+                    if(isCurrent)pendingResume=identity to (if(useCompat)compatible?.currentPosition?.takeIf{compatReady||it>0}?:activeResume else player.currentPosition.coerceAtLeast(0))
+                },
                 onInteraction = { if(isCurrent)onInteraction() },
                 onHoldControls = { if(isCurrent)onHoldControls(it) },
                 onFavorite = { vm.toggleFavorite(item.id);if(isCurrent)onInteraction() },
@@ -687,6 +704,9 @@ private fun VideoPage(
     videoAspect: Float,
     onToggleControls: () -> Unit,
     onToggleLandscape: () -> Unit,
+    decodeChoice:DecodeChoice?,
+    decodeActualLabel:String,
+    onDecodeBeforeChange:()->Unit,
     onInteraction: () -> Unit,
     onHoldControls: (Boolean) -> Unit,
     onFavorite: () -> Unit,
@@ -791,9 +811,10 @@ private fun VideoPage(
                 },
         )
 
+        if(timeline==null&&decodeChoice!=null)Box(Modifier.fillMaxSize().pointerInput(item.id){detectTapGestures(onTap={toggleControls()})})
         if (playError) {
             Text(
-                "无法播放此视频",
+                "当前解码失败，可切换解码方式",
                 style = overlayText,
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -889,6 +910,10 @@ private fun VideoPage(
             MoreActions(blocked = meta.blocked, onShare = onShare, onToggleBlocked = onToggleBlocked, onManageFile = onManageFile)
         }
 
+        }
+        if(decodeChoice!=null&&(controlsVisible||playError)){
+            DecodeModeMenu(decodeChoice,Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=56.dp,end=if(timeline!=null)54.dp else 8.dp),
+                actualLabel=decodeActualLabel,onBeforeChange=onDecodeBeforeChange,onHold=onHoldControls)
         }
         if (controlsVisible && timeline != null) {
             SeekBar(player = timeline, modifier = Modifier.align(Alignment.BottomCenter),onInteraction=onInteraction,onHoldControls=onHoldControls)

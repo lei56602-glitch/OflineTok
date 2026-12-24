@@ -29,6 +29,11 @@ import com.oflinetok.app.ui.MediaSeekControl
 import com.oflinetok.app.ui.VlcPlayback
 import com.oflinetok.app.ui.VlcSurface
 import com.oflinetok.app.ui.COMPAT_FIRST
+import com.oflinetok.app.ui.DecodeMode
+import com.oflinetok.app.ui.DecodeModeMenu
+import com.oflinetok.app.ui.rememberDecodeChoice
+import com.oflinetok.app.ui.AutoDecodeWatchdog
+import com.oflinetok.app.ui.ExoTimeline
 import kotlinx.coroutines.delay
 import androidx.media3.common.MediaItem
 import androidx.media3.common.C
@@ -101,83 +106,101 @@ internal fun VaultPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifi
             else if(failed)Text("图片无法读取") else CircularProgressIndicator()
         }
     }else{
-        var compatibility by remember(entry.id){mutableStateOf(entry.name.substringAfterLast('.').lowercase() in COMPAT_FIRST)}
-        if(compatibility){
-            VaultVlcPreview(store,key,entry,modifier,controlsVisible,onToggleControls,onInteraction,onHoldControls)
-            return
-        }
-        val context=LocalContext.current
-        val secret=remember(entry.id){key.copyOf()}
-        var failed by remember(entry.id){mutableStateOf(false)}
-        val player=remember(entry.id){
-            ExoPlayer.Builder(context).build().apply{
-                val source=ProgressiveMediaSource.Factory(DataSource.Factory{VaultDataSource(store,secret,entry)})
-                    .createMediaSource(MediaItem.fromUri(Uri.parse("vault://media/"+entry.id)))
-                setMediaSource(source);repeatMode=Player.REPEAT_MODE_ONE;prepare();playWhenReady=true
-            }
-        }
-        DisposableEffect(player){
-            val listener=object:Player.Listener{override fun onPlayerError(error:PlaybackException){failed=true}}
-            player.addListener(listener)
-            onDispose{player.removeListener(listener);player.release();secret.fill(0)}
-        }
-        var paused by remember(entry.id){mutableStateOf(false)}
-        var position by remember(entry.id){mutableLongStateOf(0L)}
-        var duration by remember(entry.id){mutableLongStateOf(0L)}
-        fun toggle(){paused=!paused;player.playWhenReady=!paused}
-        LaunchedEffect(player){while(true){position=player.currentPosition.coerceAtLeast(0L);duration=player.duration.coerceAtLeast(0L);delay(250)}}
-        Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
-            AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=false;isClickable=false}},onRelease={it.player=null},modifier=Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onTap={toggleChrome()},onDoubleTap={toggle();interaction()})})
-            if(paused&&controlsVisible)IconButton(onClick={toggle();interaction()}){Icon(Icons.Filled.PlayArrow,"继续播放",modifier=Modifier.size(42.dp),tint=Color.White)}
-            if(failed)Button(onClick={compatibility=true}){Text("切换兼容解码")}
-            AnimatedVisibility(controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
-                Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.8f)))).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                    IconButton(onClick={toggle();interaction()}){Icon(if(paused)Icons.Filled.PlayArrow else Icons.Filled.Pause,if(paused)"播放"else"暂停",tint=Color.White)}
-                    MediaSeekControl(position,duration,{target->position=target;player.seekTo(target);interaction()},Modifier.weight(1f),onScrubbingChanged={hold(it)})
-                }
-            }
-        }
+        VaultVideoPreview(store,key,entry,modifier,controlsVisible,onToggleControls,onInteraction,onHoldControls)
     }
 }
 
 @Composable
-private fun VaultVlcPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier,
+private fun VaultVideoPreview(store:VaultStore,key:ByteArray,entry:VaultEntry,modifier:Modifier,
     controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit){
     val context=LocalContext.current
     val toggleChrome by rememberUpdatedState(onToggleControls)
     val interaction by rememberUpdatedState(onInteraction)
     val hold by rememberUpdatedState(onHoldControls)
-    val secret=remember(entry.id){key.copyOf()}
-    val playback=remember(entry.id){
-        runCatching{
-            val fd=vaultDescriptor(context,store,secret,entry)
-            try{VlcPlayback(context,Uri.parse("vault://media/"+entry.id),fd)}
-            catch(t:Throwable){runCatching{fd.close()};throw t}
-        }.getOrNull()
-    }
-    var failed by remember(entry.id){mutableStateOf(playback==null)}
+    val identity="vault:"+entry.id
+    val choice=rememberDecodeChoice(identity)
+    val requested=choice.mode
+    var fallback by remember(entry.id,requested){mutableStateOf(false)}
+    val useVlc=requested!=DecodeMode.Auto||fallback||entry.name.substringAfterLast('.').lowercase() in COMPAT_FIRST
     var playing by remember(entry.id){mutableStateOf(true)}
     var position by remember(entry.id){mutableLongStateOf(0L)}
+    var resumeAt by remember(entry.id){mutableLongStateOf(0L)}
     var duration by remember(entry.id){mutableLongStateOf(0L)}
-    DisposableEffect(playback){
-        playback?.observe(onReady={},onFailure={failed=true},onAspect={})
-        playback?.setPlaying(true)
-        onDispose{playback?.release();secret.fill(0)}
+    var failed by remember(entry.id,useVlc,requested){mutableStateOf(false)}
+    var ready by remember(entry.id,useVlc,requested){mutableStateOf(false)}
+    // A fresh in-memory copy is owned by each decoder; switching never writes a plaintext file.
+    val secret=remember(entry.id,useVlc,requested){key.copyOf()}
+    val player=remember(entry.id,useVlc,requested){
+        if(!useVlc)runCatching{
+            ExoPlayer.Builder(context).build().apply{
+                val source=ProgressiveMediaSource.Factory(DataSource.Factory{VaultDataSource(store,secret,entry)})
+                    .createMediaSource(MediaItem.fromUri(Uri.parse("vault://media/"+entry.id)))
+                setMediaSource(source,resumeAt.coerceAtLeast(0));repeatMode=Player.REPEAT_MODE_ONE;prepare()
+                playWhenReady=playing
+            }
+        }.getOrNull()else null
     }
-    LaunchedEffect(playback){
-        while(playback!=null){position=playback.currentPosition;duration=playback.duration;delay(350)}
+    val vlc=remember(entry.id,useVlc,requested){
+        if(useVlc)runCatching{
+            val fd=vaultDescriptor(context,store,secret,entry)
+            try{
+                VlcPlayback(context,Uri.parse("vault://media/"+entry.id),fd,
+                    decodeMode=if(requested==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
+                    .apply{resumeFrom(resumeAt)}
+            }catch(t:Throwable){runCatching{fd.close()};throw t}
+        }.getOrNull()else null
+    }
+    val timeline=remember(player,vlc){vlc?:player?.let{ExoTimeline(it)}}
+    fun capturePosition(){
+        resumeAt=(timeline?.currentPosition?:position).coerceAtLeast(0L)
+        position=resumeAt
+    }
+    DisposableEffect(player,vlc){
+        val listener=object:Player.Listener{
+            override fun onRenderedFirstFrame(){ready=true}
+            override fun onPlayerError(error:PlaybackException){
+                if(requested==DecodeMode.Auto&&!useVlc){capturePosition();fallback=true}else failed=true
+            }
+        }
+        player?.addListener(listener)
+        vlc?.observe(onReady={ready=true},onFailure={failed=true},onAspect={})
+        failed=timeline==null
+        onDispose{player?.removeListener(listener);player?.release();vlc?.release();secret.fill(0)}
+    }
+    LaunchedEffect(playing,player,vlc){player?.playWhenReady=playing;vlc?.setPlaying(playing)}
+    LaunchedEffect(timeline){
+        while(timeline!=null){
+            val p=timeline.currentPosition.coerceAtLeast(0L)
+            if(ready||p>0){position=p;resumeAt=p}
+            duration=timeline.duration.coerceAtLeast(0L);delay(250)
+        }
+    }
+    AutoDecodeWatchdog(player,requested==DecodeMode.Auto&&playing&&!failed&&!useVlc,identity){
+        capturePosition();fallback=true
     }
     Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){
-        if(playback!=null){
-            VlcSurface(playback,Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onTap={toggleChrome()},onDoubleTap={playing=!playing;playback.setPlaying(playing);interaction()})})
+        if(player!=null)androidx.compose.runtime.key(player){
+            AndroidView(factory={ctx->PlayerView(ctx).apply{this.player=player;useController=false;isClickable=false}},
+                onRelease={it.player=null},modifier=Modifier.fillMaxSize())
         }
-        if(failed)Text("此私密视频暂无法解码")
-        if(playback!=null)AnimatedVisibility(controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
+        if(vlc!=null)VlcSurface(vlc,Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().pointerInput(entry.id){detectTapGestures(onTap={toggleChrome()},onDoubleTap={playing=!playing;interaction()})})
+        if(!playing&&controlsVisible&&!failed)IconButton(onClick={playing=true;interaction()}){
+            Icon(Icons.Filled.PlayArrow,"继续播放",modifier=Modifier.size(42.dp),tint=Color.White)
+        }
+        if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
+            Text("当前解码方式无法播放",color=Color.White)
+            if(requested!=DecodeMode.Software)TextButton(onClick={capturePosition();choice.select(DecodeMode.Software)}){
+                Text("改用软解")
+            }
+        }
+        AnimatedVisibility(controlsVisible||failed,modifier=Modifier.align(Alignment.TopEnd).padding(top=58.dp,end=10.dp),enter=fadeIn(),exit=fadeOut()){
+            DecodeModeMenu(choice,actualLabel=if(useVlc)"软解"else"系统",onBeforeChange={capturePosition()},onHold={hold(it)})
+        }
+        if(timeline!=null)AnimatedVisibility(controlsVisible&&!failed,modifier=Modifier.align(Alignment.BottomCenter),enter=fadeIn(),exit=fadeOut()){
             Row(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.8f)))).padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                IconButton(onClick={playing=!playing;playback.setPlaying(playing);interaction()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,if(playing)"暂停"else"播放",tint=Color.White)}
-                MediaSeekControl(position,duration,{target->position=target;playback.seekTo(target);interaction()},Modifier.weight(1f),onScrubbingChanged={hold(it)})
+                IconButton(onClick={playing=!playing;interaction()}){Icon(if(playing)Icons.Filled.Pause else Icons.Filled.PlayArrow,if(playing)"暂停"else"播放",tint=Color.White)}
+                MediaSeekControl(position,duration,{target->position=target;resumeAt=target;timeline.seekTo(target);interaction()},Modifier.weight(1f),onScrubbingChanged={hold(it)})
             }
         }
     }
