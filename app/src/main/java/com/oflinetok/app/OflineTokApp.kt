@@ -5,12 +5,20 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import coil.decode.SvgDecoder
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import com.oflinetok.app.sources.RemoteCoverFetcher
 
 class OflineTokApp : Application(), ImageLoaderFactory {
-    // Lets Coil render video frames as thumbnails.
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
-            .components { add(VideoFrameDecoder.Factory()); add(SvgDecoder.Factory()) }
+            .components {
+                add(VideoFrameDecoder.Factory())
+                add(SvgDecoder.Factory())
+                add(RemoteCoverFetcher.Factory())
+            }
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
+            .diskCache { DiskCache.Builder().directory(cacheDir.resolve("cover_cache")).maxSizeBytes(150L * 1024 * 1024).build() }
             .crossfade(true)
             .build()
 }

@@ -25,6 +25,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Verify debug build and cover unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --no-daemon
+
       - name: Build APK
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}

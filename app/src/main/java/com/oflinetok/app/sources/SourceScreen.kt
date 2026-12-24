@@ -284,6 +284,13 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit){
                         }
                     }
                 }
+                LaunchedEffect(state,shown){
+                    snapshotFlow { state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                        .distinctUntilChanged().collectLatest { last ->
+                            val upcoming=shown.drop((last+1).coerceAtLeast(0)).take(18)
+                            CoverPrefetcher.prefetch(context,upcoming.map{it.item.cover.ifBlank{it.fallbackCover}})
+                        }
+                }
                 LaunchedEffect(state,shown.size,hasNext,pageBusy,pageError){
                     if(hasNext&&!pageBusy&&pageError==null&&shown.isNotEmpty()){
                         snapshotFlow{state.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}.distinctUntilChanged().collectLatest{last->

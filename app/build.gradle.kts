@@ -1,8 +1,19 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Empty configuration intentionally leaves encrypted artwork disabled in public builds.
+val coverProperties = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+}
+fun coverConfig(name: String): String =
+    coverProperties.getProperty(name, "").trim()
+fun buildStringLiteral(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r") + "\""
 
 android {
     namespace = "com.oflinetok.app"
@@ -12,8 +23,12 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "3.0-preview17"
+        versionCode = 34
+        versionName = "3.0-preview18"
+        buildConfigField("String", "COVER_AES_KEY", buildStringLiteral(coverConfig("cover.aes.key")))
+        buildConfigField("String", "COVER_AES_IV", buildStringLiteral(coverConfig("cover.aes.iv")))
+        buildConfigField("String", "COVER_AES_SALT", buildStringLiteral(coverConfig("cover.aes.salt")))
+        buildConfigField("String", "COVER_AES_HOSTS", buildStringLiteral(coverConfig("cover.aes.hosts")))
 
         // ONNX Runtime ships native code per CPU type; phones only need the ARM ones.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -50,6 +65,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Compress native libraries inside the APK: ONNX Runtime is ~50 MB raw, far less zipped,

@@ -15,7 +15,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.oflinetok.app.ui.MediaMuted
 
 /** Prefer the supplied artwork, then the matching EPG logo, then a stable placeholder. */
@@ -37,11 +36,7 @@ internal fun SourceCover(item:SourceMedia,fallbackCover:String="",modifier:Modif
             }
         }
         if(address!=null)key(address){
-            val request=remember(context,address,live,isPreview){
-                ImageRequest.Builder(context).data(address).apply{
-                    if(!isPreview)size(if(live)480 else 320,if(live)270 else 480)
-                }.crossfade(150).build()
-            }
+            val request=remember(context,address){CoverPrefetcher.request(context,address)}
             AsyncImage(model=request,contentDescription=item.title,
                 modifier=Modifier.fillMaxSize().then(if(live&&!isPreview)Modifier.padding(horizontal=10.dp,vertical=8.dp) else Modifier),
                 contentScale=if(live||isPreview)ContentScale.Fit else ContentScale.Crop,
