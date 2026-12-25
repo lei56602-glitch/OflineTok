@@ -42,7 +42,7 @@ public final class CatalogProvider extends ContentProvider {
             id=store.register(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"endpoint",8192),string(b,"extend",16000));
         }
         if("remove".equals(method)){store.remove(id);return new Bundle();}
-        if(!java.util.Arrays.asList("register","catalog","detail","play").contains(method))return failure("未知方法");
+        if(!java.util.Arrays.asList("register","catalog","detail","play","player").contains(method))return failure("未知方法");
         try(Spider spider=store.open(id)){
             JSONObject result;
             switch(method){
@@ -53,6 +53,9 @@ public final class CatalogProvider extends ContentProvider {
                     result=RuntimeProtocol.play(spider,string(b,"flag",256),RegistrationStore.required(string(b,"remoteId",8192),8192));
                     if(result.optInt("parse",-1)!=0||result.optInt("jx",0)!=0||hasHeaders(result,"header")||hasHeaders(result,"headers"))return failure("该线路不是直接媒体或需要额外授权参数");
                     result=new JSONObject().put("parse",0).put("url",RegistrationStore.https(result.optString("url")));break;
+                case "player":{
+                    result=RuntimeProtocol.player(spider,string(b,"flag",256),RegistrationStore.required(string(b,"remoteId",8192),8192));break;
+                }
                 default: return failure("未知方法");
             }
             return json(id,result);

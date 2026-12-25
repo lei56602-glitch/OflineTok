@@ -36,4 +36,29 @@ final class RuntimeProtocol {
     }
     static JSONObject detail(Spider spider,String id) throws Exception {return parse(spider.detailContent(Collections.singletonList(id)));}
     static JSONObject play(Spider spider,String flag,String id) throws Exception {return parse(spider.playerContent(flag,id,Collections.emptyList()));}
+    /** TVBoxOSC playerContent: keep parse/jx/header for the app-side parse chain; only URL shape is validated. */
+    static JSONObject player(Spider spider,String flag,String id) throws Exception {return sanitizePlayer(parse(spider.playerContent(flag,id,Collections.emptyList())));}
+    static JSONObject sanitizePlayer(JSONObject raw) throws JSONException {
+        Object url=raw.opt("url");
+        if(url instanceof String){
+            String value=((String)url).trim();
+            if(value.startsWith("video://")){raw.put("parse",1);value=value.substring(8);}
+            if(!(value.startsWith("https://")||value.startsWith("http://"))||value.length()>8192)throw new IllegalArgumentException("player url");
+            raw.put("url",value);
+        } else if(url instanceof JSONArray){
+            JSONArray source=(JSONArray)url,clean=new JSONArray();
+            boolean media=false;
+            for(int i=0;i<source.length();i++){
+                String value=source.optString(i,"").trim();
+                if(value.startsWith("video://")){raw.put("parse",1);value=value.substring(8);}
+                if(value.isEmpty()||value.length()>8192)throw new IllegalArgumentException("player url");
+                if(value.contains("://")&&!(value.startsWith("https://")||value.startsWith("http://")))throw new IllegalArgumentException("player url");
+                if(value.startsWith("https://")||value.startsWith("http://"))media=true;
+                clean.put(value);
+            }
+            if(!media)throw new IllegalArgumentException("player url");
+            raw.put("url",clean);
+        } else throw new IllegalArgumentException("player url");
+        return raw;
+    }
 }

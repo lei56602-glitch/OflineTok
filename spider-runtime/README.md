@@ -14,8 +14,12 @@ implementation; no upstream program code was copied. Existing CMS, playlists,
 direct streams and media library sources remain in the main application's
 existing adapters. API responses are bounded, HTTPS redirects are disabled,
 and relative posters are resolved against the declared endpoint.
-Playback supports direct HTTPS URLs only; external parser requests and
-additional playback headers are not supported by this adapter.
+Playback now returns the full TVBoxOSC-style `playerContent` JSON (`parse`,
+`jx`, `url` including quality lists and `video://`, `header`/`headers`,
+`playUrl`). The app-side resolver applies the config's declared `parses` /
+`flags`, site `playUrl` hints and the system WebView sniffer, and passes the
+resulting headers to ExoPlayer/VLC. Only HTTP(S) media URLs are accepted;
+external JAR/JS/Python parsers are still never executed.
 
 Unsupported: arbitrary CSP JAR/DEX, native or JS/Python plugins requiring
 external execution; the bundled Java core contract is not the full CatVod SDK.
