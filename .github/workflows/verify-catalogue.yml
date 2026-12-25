@@ -30,73 +30,19 @@ jobs:
                     if decoded.strip().startswith(b'{'):
                       data=decoded
                       print(name,"wrappers",len(data), "sites", data.count(b'"sites"'), "lives",data.count(b'"lives"'),"api",data.count(b'"api"'),"json_comments",len(re.findall(rb'(?m)^\s*//',data)),"trailing",len(re.findall(rb',\s*[}\]]',data)))
-                      data=re.sub(rb'(?m)^\s*//.*
-                if re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data):
-                  try:
-                    import base64
-                    decoded=base64.b64decode(data)
-                    if decoded.strip().startswith(b'{'):data=decoded
-                  except Exception: pass
-                shape='HTML' if data.strip().startswith(b'<') else 'other'
-                try:
-                  body=json.loads(data.decode('utf-8-sig'))
-                  if isinstance(body,dict):
-                    sites=body.get("sites",[])
-                    api={s.get('api') for s in sites if isinstance(s,dict) and isinstance(s.get('api'),str)}
-                    shape="JSON sites=%d douban=%s 360=%s movies=%d"%(len(sites),bool(api & {"csp_Douban","csp_DouBan","csp_Douban2"}),bool(api & {"csp_SP360","csp_360","csp_Gz360"}),len(body.get("subjects",[]) or body.get("data",{}).get("movies",[])))
-                    if sites: shape+=" classes="+",".join(sorted(a for a in api if re.fullmatch("csp_[A-Za-z0-9_]{1,32}",a))[:60])
-                except Exception: pass
-                print(name,response.status_code,shape)
+                      data=re.sub(rb'(?m)^\s*//.*$',b'',data)
+                try: body=json.loads(data.decode("utf-8-sig"))
+                except Exception as ex:
+                  print(name,"failure",response.status_code,type(ex).__name__,getattr(ex,"lineno",0))
+                  return
+                sites=body.get("sites",[])
+                print(name,response.status_code,"JSON sites=",len(sites))
+                for i,s in enumerate(sites[:60]):
+                  method=s.get("api","")
+                  if re.fullmatch(r'csp_[a-zA-Z0-9_]{1,34}',method):
+                    e=s.get("ext")
+                    print("Station",i,re.sub(r"[^一-龥A-Za-z0-9]","",s.get("name",""))[:14],method, ("URL" if isinstance(e,str) and e.startswith("http") else type(e).__name__),list(e.keys())[:4] if isinstance(e,dict) else "")
             except Exception as ex:print(name,type(ex).__name__)
-          checks=[("FanTaiYing","http://www.xn--sss604efuw.cc/tv")]
-          with concurrent.futures.ThreadPoolExecutor(3) as pool:list(pool.map(check,checks))
-          PY
-,b'',data)
-                      data=re.sub(rb'(?m)([,}])\s*//[^\n]*
-                if re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data):
-                  try:
-                    import base64
-                    decoded=base64.b64decode(data)
-                    if decoded.strip().startswith(b'{'):data=decoded
-                  except Exception: pass
-                shape='HTML' if data.strip().startswith(b'<') else 'other'
-                try:
-                  body=json.loads(data.decode('utf-8-sig'))
-                  if isinstance(body,dict):
-                    sites=body.get("sites",[])
-                    api={s.get('api') for s in sites if isinstance(s,dict) and isinstance(s.get('api'),str)}
-                    shape="JSON sites=%d douban=%s 360=%s movies=%d"%(len(sites),bool(api & {"csp_Douban","csp_DouBan","csp_Douban2"}),bool(api & {"csp_SP360","csp_360","csp_Gz360"}),len(body.get("subjects",[]) or body.get("data",{}).get("movies",[])))
-                    if sites: shape+=" classes="+",".join(sorted(a for a in api if re.fullmatch("csp_[A-Za-z0-9_]{1,32}",a))[:60])
-                except Exception: pass
-                print(name,response.status_code,shape)
-            except Exception as ex:print(name,type(ex).__name__)
-          checks=[("FanTaiYing","http://www.xn--sss604efuw.cc/tv")]
-          with concurrent.futures.ThreadPoolExecutor(3) as pool:list(pool.map(check,checks))
-          PY
-,rb'\1',data)
-                      try:
-                        for i,s in enumerate(json.loads(data)["sites"]):
-                          method=s.get("api","")
-                          if i<4 or method in ('csp_YGPGuard','csp_DoubaoGuard','csp_XPathGuard','csp_T4Guard','csp_NewCzGuard','csp_BiliGuard','csp_LibvioGuard','csp_SsspGuard','csp_FirstAidGuard','csp_DouDouGuard'):
-                            print("Station",i,re.sub(r"[^一-龥A-Za-z0-9]","",s.get("name",""))[:14],re.sub('[^a-zA-Z0-9_]','',method)[:24],type(s.get('ext')).__name__,list(s['ext'].keys())[:4] if isinstance(s.get('ext'),dict) else "")
-                      except Exception as err:print("JSON problem",type(err).__name__,getattr(err,'lineno',0))
-                if re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data):
-                  try:
-                    import base64
-                    decoded=base64.b64decode(data)
-                    if decoded.strip().startswith(b'{'):data=decoded
-                  except Exception: pass
-                shape='HTML' if data.strip().startswith(b'<') else 'other'
-                try:
-                  body=json.loads(data.decode('utf-8-sig'))
-                  if isinstance(body,dict):
-                    sites=body.get("sites",[])
-                    api={s.get('api') for s in sites if isinstance(s,dict) and isinstance(s.get('api'),str)}
-                    shape="JSON sites=%d douban=%s 360=%s movies=%d"%(len(sites),bool(api & {"csp_Douban","csp_DouBan","csp_Douban2"}),bool(api & {"csp_SP360","csp_360","csp_Gz360"}),len(body.get("subjects",[]) or body.get("data",{}).get("movies",[])))
-                    if sites: shape+=" classes="+",".join(sorted(a for a in api if re.fullmatch("csp_[A-Za-z0-9_]{1,32}",a))[:60])
-                except Exception: pass
-                print(name,response.status_code,shape)
-            except Exception as ex:print(name,type(ex).__name__)
-          checks=[("FanTaiYing","http://www.xn--sss604efuw.cc/tv")]
-          with concurrent.futures.ThreadPoolExecutor(3) as pool:list(pool.map(check,checks))
+          checks=[("FanTaiYing","https://www.xn--sss604efuw.cc/tv"),("FeiMao","https://xn--z7x900a.net/tv")]
+          for row in checks: check(row)
           PY
