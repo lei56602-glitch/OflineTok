@@ -31,4 +31,16 @@ internal object SourceBrowsePolicy{
     }
     fun columns(widthDp:Int,landscape:Boolean)=if(landscape)(widthDp/118).coerceIn(3,7)else 3
     fun nextLineIndex(previousName:String,episode:SourceEpisode):Int=episode.lines.indexOfFirst{it.name==previousName}.coerceAtLeast(0)
+
+    /** Keep alternative providers for the same episode rather than dropping backup lines. */
+    fun mergeEpisodeLines(episodes:List<SourceEpisode>):List<SourceEpisode> =
+        episodes.groupBy{it.title}.map{(title,group)->
+            SourceEpisode(title,group.flatMap{it.lines}.distinctBy{it.name to it.url})
+        }
+
+    /** Autoplay only a later episode playable inside the app; never launch an external page. */
+    fun nextPlayableEpisodeIndex(current:Int,episodes:List<SourceEpisode>):Int? =
+        ((current+1) until episodes.size).firstOrNull{index->
+            episodes[index].lines.any{!it.external&&it.url.isNotBlank()}
+        }
 }
