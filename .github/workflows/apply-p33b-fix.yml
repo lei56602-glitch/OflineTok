@@ -1,0 +1,25 @@
+name: Apply preview33b patch fix
+on:
+  push:
+    paths:
+      - .github/p33b.patch
+      - .github/workflows/apply-p33b-fix.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Normalize patch headers and apply
+        run: |
+          git config user.name "oflinetok-bot"
+          git config user.email "oflinetok-bot@users.noreply.github.com"
+          sed -i 's/^ diff --git/diff --git/' .github/p33b.patch
+          git apply --whitespace=nowarn .github/p33b.patch
+          git rm -q .github/p33b.patch .github/workflows/apply-p33b.yml .github/workflows/apply-p33b-fix.yml
+          git add -A
+          git commit -m "Preview33: accept local config paths on import and clarify plugin-site limits"
+          git push origin HEAD:main
