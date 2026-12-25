@@ -28,3 +28,6 @@
 预览版12：自动识别 JS/JAR/Python/Lua/WASM/DEX/APK/SO/ZIP/Kodi 描述及既有声明式播放格式；可执行插件仅存元数据、显示未启用，不加载代码，不宣称兼容这些运行时。新增网页链接分类，HTTP(S)网页经用户点击交给Android浏览器处理；保留所有媒体类型布局。统一本地、网络、私密Exo/VLC进度控件，3dp渐变轨道、圆形滑块、时间显示、按下预览及松手seek、无障碍进度语义，直播隐藏进度。新增格式识别测试，设备体验和编译尚待验证。
 
 预览版32：播放源接入 TVBoxOSC 播放加载方案。导入配置时解析 `parses`（解析接口列表）、`flags`（平台标识）和站点 `playUrl`，随站源保存；播放时按 TVBox 规则判断直链或需要解析，依次执行 `json:` 解析接口（Type 1，`接口 + URL 编码后的页面地址`）、`parse:名称` 指定解析、站点 `playUrl` 网页前缀（Type 0）以及配置内全部解析接口，最后用系统 WebView 嗅探页面中的 m3u8/mp4 等视频请求。Type 4 引擎返回完整 `playerContent`（parse/jx/url 清晰度列表/video:// 协议/header），解析出的 Referer、Cookie、User-Agent 等请求头会传给 ExoPlayer 与 VLC。播放页显示“正在解析播放地址”，失败时给出具体原因并保留切换线路/浏览器打开入口。不下载执行第三方 JAR/JS/Python 插件。
+
+
+预览版33：导入播放源时，如果输入框里填的是本地文件路径（如 `Download/xxx.json`、`/sdcard/Download/xxx.json` 或 `content://` 地址），会直接尝试读取该文件并按内容识别，不再报“请输入有效的 HTTP、HTTPS 或支持的播放地址”；没有存储权限时提示改用输入框右侧的文件夹按钮选文件。配置全部是 TVBox 插件站点时，导入后的提示会明确说明这些站点依赖 TVBox 插件引擎（JAR/DEX、JS、Python 等），当前版本还不能运行插件。

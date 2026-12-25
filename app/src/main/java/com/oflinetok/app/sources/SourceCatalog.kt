@@ -2,6 +2,8 @@ package com.oflinetok.app.sources
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
+import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -394,6 +396,19 @@ internal object SourceCatalog{
         val address=url.trim()
         val scheme=address.substringBefore(':').lowercase()
         val title=name.ifBlank{runCatching{Uri.parse(address).host}.getOrNull()?:"网络播放源"}
+        if(address.startsWith("content://",true)&&context!=null){
+            val local=readFile(context,Uri.parse(address),access)
+            return preparePayload(SourceLocalPath.titleOf(address,name),"",local,kind,id,"",access,context)
+        }
+        if(SourceLocalPath.looksLike(address)){
+            val roots=listOfNotNull(Environment.getExternalStorageDirectory(),context?.getExternalFilesDir(null),context?.filesDir)
+            val local=SourceLocalPath.read(roots,address)
+            if(local==null)error("这是本地文件路径，但应用没有权限直接读取。请点击输入框右侧的黄色文件夹按钮，选中这个文件后再导入。")
+            val localTitle=SourceLocalPath.titleOf(address,name)
+            val format=SourceFormat.byName(address)
+            if(format.executable&&format!=SourceFormat.Type.ZIP)return PreparedSource.from(listOf(metadataFile(localTitle,format,id)))
+            return preparePayload(localTitle,"",local,kind,id,"",access,context)
+        }
         val library=LibraryLink.identify(address,access.protocol)
         if(library!=null)return PreparedSource.from(LibraryCatalog.load(name,address,id,library,access))
         if(scheme in SourceImportRules.librarySchemes||scheme in SourceImportRules.pendingStreamSchemes){

@@ -308,7 +308,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                         append("已保存 ${imported.size} 个播放源，其中 ${ready} 个可用目录")
                         if(pending>0)append("，${pending} 个待适配")
                         if(failed>0)append("，${failed} 个接口不可用")
-                        append("。\n已按类型分流；实际媒体播放以接口返回为准。")
+                        if(ready==0&&pending>0)append("。\n这些站点依赖 TVBox 插件引擎（JAR/DEX、JS、Python 等），当前版本还不能运行插件，所以暂时没有可用目录。")
+                        else append("。\n已按类型分流；实际媒体播放以接口返回为准。")
                     }
                 }
             }.onFailure{
@@ -656,7 +657,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 prepared=result
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
                 probeError=SourceImportErrors.message(e)
-                showError=url.contains("://")||d.file!=null
+                showError=url.contains("://")||d.file!=null||SourceLocalPath.looksLike(url)
             }finally{checking=false}
         }
         ModalBottomSheet(onDismissRequest={draft=null},sheetState=sheet,containerColor=MediaSurface){
@@ -667,7 +668,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     value=if(d.file!=null)d.name else url,
                     onValueChange={url=it;prepared=null;probeError=null},
                     readOnly=d.file!=null,singleLine=true,label={Text(if(d.file!=null)"已选择文件"else"粘贴播放源地址")},
-                    placeholder={Text("https://…")},modifier=Modifier.fillMaxWidth(),
+                    placeholder={Text("https://… 或本地文件路径")},modifier=Modifier.fillMaxWidth(),
                     trailingIcon={if(!d.connectEngine)IconButton(onClick={picker.launch(arrayOf("*/*"))}){Icon(Icons.Filled.FolderOpen,"选择播放源文件",tint=Color(0xFFFFCA55))}},
                     isError=probeError!=null)
                 OutlinedTextField(name,{name=it;prepared=null},label={Text("名称（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
