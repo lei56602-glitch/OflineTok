@@ -27,7 +27,10 @@ jobs:
                     import base64
                     decoded=base64.urlsafe_b64decode(candidate[1]+b'==')
                     print(name,"JSON envelope",decoded.strip().startswith(b'{'), "gzip",decoded.startswith(b'\x1f\x8b'))
-                    if decoded.strip().startswith(b'{'):data=decoded
+                    if decoded.strip().startswith(b'{'):
+                      data=decoded
+                      print(name,"wrappers",len(data), "sites", data.count(b'"sites"'), "lives",data.count(b'"lives"'),"api",data.count(b'"api"'),"json_comments",len(re.findall(rb'(?m)^\s*//',data)),"trailing",len(re.findall(rb',\s*[}\]]',data)))
+                      print(name,"methods", sorted(set(c.decode() for c in re.findall(rb'"(csp_[A-Za-z0-9_]{1,35})"',data)))[:80])
                 if re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data):
                   try:
                     import base64
@@ -45,6 +48,6 @@ jobs:
                 except Exception: pass
                 print(name,response.status_code,shape)
             except Exception as ex:print(name,type(ex).__name__)
-          checks=[("FanTaiYing3","https://www.xn--sss604efuw.cc/tv"),("FanTaiYing","http://www.xn--sss604efuw.cc/tv"),("DoubanShort","https://movie.douban.com/j/subject_abstract?subject_id=1292052"),("DoubanDetail","https://m.douban.com/rexxar/api/v2/movie/1292052")]
+          checks=[("FanTaiYing","http://www.xn--sss604efuw.cc/tv")]
           with concurrent.futures.ThreadPoolExecutor(3) as pool:list(pool.map(check,checks))
           PY
