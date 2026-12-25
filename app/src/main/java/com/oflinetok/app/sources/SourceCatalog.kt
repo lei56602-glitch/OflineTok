@@ -24,7 +24,7 @@ internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
     val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="",val metadata:SourceMetadata=SourceMetadata())
-internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="",val stationKey:String="",val engine:SourceEngine=SourceEngine.Unknown,val bridgeTarget:SourceBridgeTarget?=null)
+internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="",val stationKey:String="",val engine:SourceEngine=SourceEngine.Unknown,val bridgeTarget:SourceBridgeTarget?=null,val runtimeId:String="")
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
     private const val MAX_EPG_BYTES=32*1024*1024
@@ -297,7 +297,8 @@ internal object SourceCatalog{
         return parsed.copy(cms=true,page=json.optInt("page",1).coerceAtLeast(1),pageCount=json.optInt("pagecount",1).coerceAtLeast(1),
             categories=categories,categoryNames=names)
     }
-    fun page(source:MediaSource,page:Int,group:String="",query:String="",access:SourceAccess=SourceAccess()):MediaSource{
+    fun page(source:MediaSource,page:Int,group:String="",query:String="",access:SourceAccess=SourceAccess(),context:Context?=null):MediaSource{
+        if(source.runtimeId.isNotBlank())return SourceRuntimeClient.page(requireNotNull(context),source,page,group,query)
         require(source.cms&&allowed(source.url))
         val category=source.categories[group]
         val response=fetch(cmsUrl(source.url,"list",page,category,query=query),access=access)
@@ -620,7 +621,8 @@ internal object SourceCatalog{
             (if(start<=now&&stop>now)"正在播出 · "else "")+formatter.format(java.util.Date(start))+"  "+name
         }
     }
-    fun detail(source:MediaSource,item:SourceMedia,access:SourceAccess=SourceAccess()):SourceMedia{
+    fun detail(source:MediaSource,item:SourceMedia,access:SourceAccess=SourceAccess(),context:Context?=null):SourceMedia{
+        if(source.runtimeId.isNotBlank())return SourceRuntimeClient.detail(requireNotNull(context),source,item)
         if(item.episodes.isNotEmpty())return item
         if(access.protocol==LibraryProtocol.Xtream.name&&item.remoteId.startsWith("series:")){
             val client=SourceHttp.client(access,followRedirects=false,metadata=true)
@@ -638,7 +640,7 @@ internal object SourceCatalog{
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
-        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("stationKey",s.stationKey).put("engine",s.engine.name).put("items",JSONArray().apply{
+        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("stationKey",s.stationKey).put("engine",s.engine.name).put("runtimeId",s.runtimeId).put("items",JSONArray().apply{
             s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("metadata",i.metadata.json()).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
@@ -656,7 +658,7 @@ internal object SourceCatalog{
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
                 },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"),SourceMetadata.parse(i.optJSONObject("metadata")))
-            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"),s.optString("stationKey"),SourceEngine.parse(s.optString("engine")))
+            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"),s.optString("stationKey"),SourceEngine.parse(s.optString("engine")),runtimeId=s.optString("runtimeId"))
         }
     }.getOrDefault(emptyList())
 }

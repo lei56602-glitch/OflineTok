@@ -10,7 +10,7 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
     XPath("声明式 XPath"),Library("网络媒体库"),Web("外部网页"),Direct("直接媒体"),
     Csp("TVBox / CatVod CSP",true),RulePlugin("XBPQ / XYQ 规则插件",true),
     JavaScript("JavaScript / DRPY",true),Python("Python",true),Lua("Lua",true),Wasm("WebAssembly",true),
-    AndroidPlugin("Android / 原生插件",true),OtherPlugin("其他插件",true),Bridge("授权兼容引擎");
+    AndroidPlugin("Android / 原生插件",true),OtherPlugin("其他插件",true),Bridge("授权兼容引擎"),Runtime("独立运行引擎");
 
     companion object{
         fun parse(s:String)=entries.firstOrNull{it.name==s}?:Unknown

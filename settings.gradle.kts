@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "OflineTok"
 include(":app")
+
+include(":spider-runtime")

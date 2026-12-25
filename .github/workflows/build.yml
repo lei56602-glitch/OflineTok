@@ -28,7 +28,8 @@ jobs:
       - name: Verify debug build and cover unit tests
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --tests "*RecoveryPolicyTest" --tests "*NetworkPlaybackProfileTest" --tests "*PhotoPreviewSizeTest" --tests "*SourceImportRulesTest" --tests "*SourcePayloadTest" --tests "*SourcePluginManifestTest" --tests "*LibraryCatalogTest" --tests "*SourceBrowsePolicyTest" --tests "*SourceEngineTest" --tests "*SourceAddressTest" --no-daemon
+          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --tests "*RecoveryPolicyTest" --tests "*NetworkPlaybackProfileTest" --tests "*PhotoPreviewSizeTest" --tests "*SourceImportRulesTest" --tests "*SourcePayloadTest" --tests "*SourcePluginManifestTest" --tests "*LibraryCatalogTest" --tests "*SourceBrowsePolicyTest" --tests "*SourceEngineTest" --tests "*SourceAddressTest" --tests "*SourceRuntimeCodecTest" --no-daemon
+          ./gradlew :spider-runtime:testDebugUnitTest --no-daemon
 
       - name: Build APK
         env:
@@ -45,13 +46,18 @@ jobs:
           test -n "$VERSION"
           APK_NAME="小李视频-${VERSION}.apk"
           mv app/build/outputs/apk/release/app-release.apk "$APK_NAME"
+          RUNTIME_NAME="小李视频-独立引擎-${VERSION}.apk"
+          mv spider-runtime/build/outputs/apk/release/spider-runtime-release.apk "$RUNTIME_NAME"
+          echo "RUNTIME_NAME=$RUNTIME_NAME" >> "$GITHUB_ENV"
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
           echo "APK_ARTIFACT=小李视频-${VERSION}" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APK_ARTIFACT }}
-          path: ${{ env.APK_NAME }}
+          path: |
+            ${{ env.APK_NAME }}
+            ${{ env.RUNTIME_NAME }}
 
       # The app shows these notes in its update dialog, so list commit titles rather than PR links.
       - name: Write release notes
@@ -66,5 +72,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.APK_NAME }}
+          files: |
+            ${{ env.APK_NAME }}
+            ${{ env.RUNTIME_NAME }}
           body_path: notes.md

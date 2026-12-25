@@ -212,8 +212,17 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     val access by produceState<SourceAccess?>(null,row.sourceId){value=withContext(Dispatchers.IO){SourceAccessStore(context).get(row.sourceId)}}
     val sourceAccess=access
     if(sourceAccess==null){Box(modifier,contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)};return}
-    val playUrl=remember(line.url,sourceAccess){runCatching{if(line.url.startsWith("xtream-item://"))XtreamCatalog.playback(line.url,sourceAccess)else line.url}.getOrNull()}
-    if(playUrl==null){Box(modifier,contentAlignment=Alignment.Center){Text("授权参数缺失，请返回编辑播放源",color=Color.White)};return}
+    val runtimeLine=line.url.startsWith(SourceRuntimeCodec.PREFIX)
+    val resolved by key(line.url,sourceAccess){produceState<Result<String>?>(null,line.url,sourceAccess){
+        value=withContext(Dispatchers.IO){runCatching{
+            if(runtimeLine)SourceRuntimeClient.play(context,line.url)
+            else if(line.url.startsWith("xtream-item://"))XtreamCatalog.playback(line.url,sourceAccess)else line.url
+        }}
+    }}
+    val result=resolved
+    if(result==null){Box(modifier,contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)};return}
+    val playUrl=result.getOrNull()
+    if(playUrl==null){Box(modifier,contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Text(if(runtimeLine)result.exceptionOrNull()?.message?:"引擎未返回可播放地址" else "授权参数缺失，请返回编辑播放源",color=Color.White);TextButton(onClick=onRetryLine){Text("更换线路")}}};return}
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
     val playbackChoice=rememberNetworkPlaybackChoice(row.sourceId,"network:"+row.key+":"+episode.title)

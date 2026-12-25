@@ -197,6 +197,35 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             draft=SourceDraft(name=title?.substringBeforeLast('.')?:"导入播放源",file=uri,fileFormat=SourceFormat.byName(title?:uri.lastPathSegment.orEmpty()))
         }
     }
+    fun connectRuntime(targets:List<MediaSource>){
+        if(busy)return
+        val eligible=targets.filter{SourceVisibility.belongs(it.id,hiddenIds,revealHidden)}
+        if(eligible.isEmpty())return
+        busy=true;manage=false
+        val epoch=browseEpoch
+        val snapshot=sources
+        scope.launch{
+            val results=withContext(Dispatchers.IO){
+                eligible.map{target->target.id to runCatching{SourceRuntimeClient.connect(context,target)}}
+            }
+            if(epoch==browseEpoch){
+                val mapped=results.mapNotNull{(id,result)->result.getOrNull()?.takeIf{SourceVisibility.belongs(id,hiddenIds,revealHidden)}?.let{id to it}}.toMap()
+                if(mapped.isNotEmpty()){
+                    val next=snapshot.map{mapped[it.id]?:it}
+                    val saved=withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next);mapped.keys.forEach{accessStore.remove(it)}}}
+                    if(saved.isSuccess){
+                        sources=next;remoteRows=emptyMap();group="";search="";pageError=null
+                        if(epoch==browseEpoch){
+                            val connected=mapped.values.first();val kind=connected.items.first().kind
+                            mode=kind;selectedProject=SourceProject.of(kind);sourceFilter=connected.id;browseEpoch++
+                            message="已连接 "+mapped.size+" 个站源，读取 "+mapped.values.sumOf{it.items.size}+" 项目录"+(if(mapped.size<eligible.size)"；其余站源尚未注册或不兼容" else "")
+                        }
+                    }else message="无法保存引擎站源"
+                }else message=results.firstOrNull()?.second?.exceptionOrNull()?.localizedMessage?:"独立引擎没有返回可用目录"
+            }
+            busy=false
+        }
+    }
     fun submit(d:SourceDraft,prepared:PreparedSource?=null,newAccess:SourceAccess?=null){
         if(busy)return
         busy=true;draft=null
@@ -332,7 +361,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         try{
             val rows=withContext(Dispatchers.IO){
                 activeSources.filter{it.cms&&(group.isBlank()||group in it.categories||search.isNotBlank())}.mapNotNull{s->
-                    runCatching{SourceCatalog.page(s,1,group,search.trim(),accessStore.get(s.id))}.getOrNull()?.let{s.id to it}
+                    runCatching{SourceCatalog.page(s,1,group,search.trim(),accessStore.get(s.id),context)}.getOrNull()?.let{s.id to it}
                 }.toMap()
             }
             remoteRows=rows
@@ -347,7 +376,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 activeSources.filter{it.cms&&(group.isBlank()||group in it.categories||search.isNotBlank())}.mapNotNull{s->
                     val current=snapshot[s.id]?:s
                     if(current.page>=current.pageCount)null else {
-                        val next=SourceCatalog.page(s,current.page+1,group,search.trim(),accessStore.get(s.id))
+                        val next=SourceCatalog.page(s,current.page+1,group,search.trim(),accessStore.get(s.id),context)
                         s.id to next.copy(items=(current.items+next.items).distinctBy{it.id})
                     }
                 }.toMap()
@@ -376,7 +405,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             busy=true
             val requestEpoch=browseEpoch
             scope.launch{
-                val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item,accessStore.get(source.id))}}
+                val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,item.item,accessStore.get(source.id),context)}}
                 busy=false
                 if(requestEpoch==browseEpoch&&SourceVisibility.belongs(item.sourceId,hiddenIds,revealHidden)){
                     resolved.onSuccess{resolvedItem->
@@ -403,7 +432,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             val found=withContext(Dispatchers.IO){
                 remote.chunked(3).flatMap{batch->coroutineScope{
                     batch.map{s->async{
-                        runCatching{SourceCatalog.page(s,1,"",original.item.title,accessStore.get(s.id)).items.firstOrNull{SourceBrowsePolicy.sameTitle(original.item,it)&&SourceBrowsePolicy.itemAvailable(it)}
+                        runCatching{SourceCatalog.page(s,1,"",original.item.title,accessStore.get(s.id),context).items.firstOrNull{SourceBrowsePolicy.sameTitle(original.item,it)&&SourceBrowsePolicy.itemAvailable(it)}
                             ?.let{NetworkItem(s.id,it,s.epg,state=s.state,sourceName=s.name)}}.getOrNull()
                     }}.awaitAll().filterNotNull()
                 }}
@@ -420,7 +449,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         val epoch=browseEpoch
         alternativeLoading=true
         scope.launch{
-            val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,alternative.item,accessStore.get(source.id))}}
+            val resolved=withContext(Dispatchers.IO){runCatching{SourceCatalog.detail(source,alternative.item,accessStore.get(source.id),context)}}
             alternativeLoading=false
             if(epoch==browseEpoch&&play?.items?.firstOrNull()?.key==current&&SourceVisibility.belongs(source.id,hiddenIds,revealHidden)){
                 resolved.onSuccess{item->val row=alternative.copy(item=item,sourceName=source.name);play=NetworkPlayRequest(listOf(row),episodes=true,alternatives=localAlternatives(row))}
@@ -679,6 +708,13 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 SourceImportEntry(Modifier.fillMaxWidth(),busy,{manage=false;draft=SourceDraft()},{manage=false;picker.launch(arrayOf("*/*"))})
             }
+            Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                Text("独立运行引擎",color=MediaMuted)
+                Row{
+                    TextButton(enabled=!busy&&visibleSources.any{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()},onClick={connectRuntime(visibleSources.filter{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()})}){Text("批量连接")}
+                    TextButton(enabled=!busy,onClick={runCatching{SourceRuntimeClient.openSettings(context)}.onFailure{message=it.localizedMessage}}){Text("配置引擎")}
+                }
+            }
             if(revealHidden)Text("新导入的源默认公开；兼容映射只连接当前影院已有站源。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             if(visibleSources.any{it.state==SourceImportState.Unsupported||it.state==SourceImportState.Failed})Text("待连接站源可在更多中连接授权目录；批量映射文件通过上方导入。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max=420.dp)){
@@ -691,6 +727,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                         trailingContent={Box{
                             IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}
                             DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
+                                if(s.state!=SourceImportState.Ready||s.runtimeId.isNotBlank())DropdownMenuItem(text={Text("配置此站源的独立引擎")},leadingIcon={Icon(Icons.Filled.Settings,null)},onClick={actions=false;runCatching{SourceRuntimeClient.openSettings(context,s)}.onFailure{message=it.localizedMessage}})
+                                if(s.state!=SourceImportState.Ready||s.runtimeId.isNotBlank())DropdownMenuItem(text={Text(if(s.runtimeId.isBlank())"连接独立运行引擎" else "刷新独立引擎目录")},leadingIcon={Icon(Icons.Filled.Link,null)},onClick={actions=false;connectRuntime(listOf(s))})
                                 if(s.state!=SourceImportState.Ready)DropdownMenuItem(text={Text("连接可信兼容引擎")},leadingIcon={Icon(Icons.Filled.Link,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,"",s.kind,connectEngine=true)})
                                 if(s.url.isNotBlank())DropdownMenuItem(text={Text("更新播放源")},leadingIcon={Icon(Icons.Filled.Refresh,null)},onClick={actions=false;manage=false;submit(SourceDraft(s,s.name,s.url,s.kind))})
                                 DropdownMenuItem(text={Text("编辑播放源")},leadingIcon={Icon(Icons.Filled.Edit,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,s.url,s.kind)})
