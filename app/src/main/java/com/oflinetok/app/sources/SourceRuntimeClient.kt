@@ -55,6 +55,12 @@ internal object SourceRuntimeClient {
         val (_,json)=invoke(context,"play",Bundle().apply{putString("id",id);putString("flag",flag);putString("remoteId",remote)})
         return SourceRuntimeCodec.playUrl(json)
     }
+    /** TVBoxOSC-style playerContent: returns the full JSON (parse/jx/url/header) for the parse chain. */
+    fun playerContent(context:Context,line:String):JSONObject{
+        val (id,flag,remote)=SourceRuntimeCodec.decode(line)
+        val (_,json)=invoke(context,"player",Bundle().apply{putString("id",id);putString("flag",flag);putString("remoteId",remote)})
+        return json
+    }
 }
 
 internal object SourceRuntimeCodec{
@@ -108,7 +114,7 @@ internal object SourceRuntimeCodec{
                 val remote=entry.substringAfter('$',entry).trim()
                 if(remote.isNotBlank())runCatching{encode(runtimeId,flag,remote)}.getOrNull()?.let{url->
                     val lines=episodes.getOrPut(title){mutableListOf()}
-                    lines.add(SourceLine(flag.ifBlank{"默认线路"},url))
+                    lines.add(SourceLine(flag.ifBlank{"默认线路"},url,flag=flag))
                 }
             }
         }

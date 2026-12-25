@@ -40,7 +40,7 @@ private object SharedVlcEngine{
 
 /** All per-media VLC resources, including the descriptor, are owned by one current page. */
 internal class VlcPlayback(private val context: Context, private val uri: Uri, secureDescriptor: ParcelFileDescriptor? = null, private val loop: Boolean = true,
-    private val decodeMode:DecodeMode=DecodeMode.Software) : PlaybackTimeline {
+    private val decodeMode:DecodeMode=DecodeMode.Software, private val headers:Map<String,String> = emptyMap()) : PlaybackTimeline {
     private val lib = SharedVlcEngine.get(context)
     private val player = MediaPlayer(lib)
     private var descriptor: ParcelFileDescriptor? = null
@@ -73,6 +73,11 @@ internal class VlcPlayback(private val context: Context, private val uri: Uri, s
             // Avoid starving hardware decoders that need preroll; retain VLC's own HW buffer.
             if(local&&!hardware)media.addOption(":file-caching=300")
             if(loop)media.addOption(":input-repeat=-1")
+            if(uri.scheme=="http"||uri.scheme=="https"){
+                headers.entries.firstOrNull{it.key.equals("User-Agent",true)&&it.value.isNotBlank()}?.let{media.addOption(":http-user-agent="+it.value)}
+                headers.entries.firstOrNull{it.key.equals("Referer",true)&&it.value.isNotBlank()}?.let{media.addOption(":http-referrer="+it.value)}
+                headers.entries.firstOrNull{it.key.equals("Cookie",true)&&it.value.isNotBlank()}?.let{media.addOption(":http-cookie="+it.value)}
+            }
             player.setMedia(media)
         }finally{media.release()}
     }
