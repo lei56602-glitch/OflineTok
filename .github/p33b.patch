@@ -1,0 +1,201 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 8302780..547ffa8 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -23,8 +23,8 @@ android {
+         applicationId = "com.oflinetok.app"
+         minSdk = 26
+         targetSdk = 36
+-        versionCode = 48
+-        versionName = "3.0-preview32"
++        versionCode = 49
++        versionName = "3.0-preview33"
+         buildConfigField("String", "COVER_AES_KEY", buildStringLiteral(coverConfig("cover.aes.key")))
+         buildConfigField("String", "COVER_AES_IV", buildStringLiteral(coverConfig("cover.aes.iv")))
+         buildConfigField("String", "COVER_AES_SALT", buildStringLiteral(coverConfig("cover.aes.salt")))
+ diff --git a/app/src/main/java/com/oflinetok/app/sources/SourceCatalog.kt b/app/src/main/java/com/oflinetok/app/sources/SourceCatalog.kt
+index e192ae8..2cbf328 100644
+--- a/app/src/main/java/com/oflinetok/app/sources/SourceCatalog.kt
++++ b/app/src/main/java/com/oflinetok/app/sources/SourceCatalog.kt
+@@ -2,6 +2,8 @@ package com.oflinetok.app.sources
+ 
+ import android.content.Context
+ import android.net.Uri
++import android.os.Environment
++import java.io.File
+ import org.json.JSONArray
+ import org.json.JSONObject
+ import org.json.JSONTokener
+@@ -394,6 +396,19 @@ internal object SourceCatalog{
+         val address=url.trim()
+         val scheme=address.substringBefore(':').lowercase()
+         val title=name.ifBlank{runCatching{Uri.parse(address).host}.getOrNull()?:"网络播放源"}
++        if(address.startsWith("content://",true)&&context!=null){
++            val local=readFile(context,Uri.parse(address),access)
++            return preparePayload(SourceLocalPath.titleOf(address,name),"",local,kind,id,"",access,context)
++        }
++        if(SourceLocalPath.looksLike(address)){
++            val roots=listOfNotNull(Environment.getExternalStorageDirectory(),context?.getExternalFilesDir(null),context?.filesDir)
++            val local=SourceLocalPath.read(roots,address)
++            if(local==null)error("这是本地文件路径，但应用没有权限直接读取。请点击输入框右侧的黄色文件夹按钮，选中这个文件后再导入。")
++            val localTitle=SourceLocalPath.titleOf(address,name)
++            val format=SourceFormat.byName(address)
++            if(format.executable&&format!=SourceFormat.Type.ZIP)return PreparedSource.from(listOf(metadataFile(localTitle,format,id)))
++            return preparePayload(localTitle,"",local,kind,id,"",access,context)
++        }
+         val library=LibraryLink.identify(address,access.protocol)
+         if(library!=null)return PreparedSource.from(LibraryCatalog.load(name,address,id,library,access))
+         if(scheme in SourceImportRules.librarySchemes||scheme in SourceImportRules.pendingStreamSchemes){
+ diff --git a/app/src/main/java/com/oflinetok/app/sources/SourceLocalPath.kt b/app/src/main/java/com/oflinetok/app/sources/SourceLocalPath.kt
+new file mode 100644
+index 0000000..53596af
+--- /dev/null
++++ b/app/src/main/java/com/oflinetok/app/sources/SourceLocalPath.kt
+@@ -0,0 +1,46 @@
++package com.oflinetok.app.sources
++
++import java.io.File
++
++/**
++ * Handles config file paths typed (or pasted) into the import address box, e.g.
++ * `Download/hongguo_tvbox_minimal.json` or `/sdcard/Download/config.json`.
++ * Real file picking still goes through the system picker; this is only a convenience
++ * for devices where the app can already read the file.
++ */
++internal object SourceLocalPath{
++    private val extensions=setOf("json","txt","xml","m3u","m3u8","pls","xspf","js","py","jar","dex","apk","zip","lua","wasm","conf","cfg","ini")
++
++    fun looksLike(raw:String):Boolean{
++        val a=raw.trim()
++        if(a.isEmpty()||a.length>1024||a.contains("://")||a.any{it=='\n'||it=='\r'})return false
++        val lower=a.lowercase()
++        if(lower.startsWith("/")||lower.startsWith("./")||lower.startsWith("../")||lower.startsWith("storage/")||lower.startsWith("sdcard/")||lower.startsWith("download/")||lower.startsWith("downloads/"))return true
++        val ext=lower.substringAfterLast('.',"")
++        return ext in extensions&&(lower.contains('/')||lower.contains('\\'))
++    }
++
++    fun titleOf(raw:String,name:String):String=name.ifBlank{
++        raw.trim().replace('\\','/').substringAfterLast('/').substringBeforeLast('.').ifBlank{"导入播放源"}
++    }
++
++    fun candidates(roots:List<File>,raw:String):List<File>{
++        val a=raw.trim().replace('\\','/')
++        val paths=linkedSetOf<String>()
++        paths.add(a)
++        if(!a.startsWith("/")){
++            val leaf=a.substringAfterLast('/')
++            listOf("/storage/emulated/0/"+a,"/sdcard/"+a,"/storage/emulated/0/Download/"+leaf,"/sdcard/Download/"+leaf).forEach{paths.add(it)}
++        }
++        roots.forEach{r->paths.add(File(r,a).absolutePath)}
++        return paths.map{File(it)}
++    }
++
++    fun read(roots:List<File>,raw:String,maxBytes:Int=12*1024*1024):String?{
++        for(file in candidates(roots,raw)){
++            val text=runCatching{if(file.isFile&&file.canRead()&&file.length() in 1..maxBytes.toLong())file.readText(Charsets.UTF_8)else null}.getOrNull()
++            if(text!=null)return text.removePrefix("\uFEFF")
++        }
++        return null
++    }
++}
+ diff --git a/app/src/main/java/com/oflinetok/app/sources/SourceScreen.kt b/app/src/main/java/com/oflinetok/app/sources/SourceScreen.kt
+index 0858673..3d9e91c 100644
+--- a/app/src/main/java/com/oflinetok/app/sources/SourceScreen.kt
++++ b/app/src/main/java/com/oflinetok/app/sources/SourceScreen.kt
+@@ -308,7 +308,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
+                         append("已保存 ${imported.size} 个播放源，其中 ${ready} 个可用目录")
+                         if(pending>0)append("，${pending} 个待适配")
+                         if(failed>0)append("，${failed} 个接口不可用")
+-                        append("。\n已按类型分流；实际媒体播放以接口返回为准。")
++                        if(ready==0&&pending>0)append("。\n这些站点依赖 TVBox 插件引擎（JAR/DEX、JS、Python 等），当前版本还不能运行插件，所以暂时没有可用目录。")
++                        else append("。\n已按类型分流；实际媒体播放以接口返回为准。")
+                     }
+                 }
+             }.onFailure{
+@@ -656,7 +657,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
+                 prepared=result
+             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){
+                 probeError=SourceImportErrors.message(e)
+-                showError=url.contains("://")||d.file!=null
++                showError=url.contains("://")||d.file!=null||SourceLocalPath.looksLike(url)
+             }finally{checking=false}
+         }
+         ModalBottomSheet(onDismissRequest={draft=null},sheetState=sheet,containerColor=MediaSurface){
+@@ -667,7 +668,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
+                     value=if(d.file!=null)d.name else url,
+                     onValueChange={url=it;prepared=null;probeError=null},
+                     readOnly=d.file!=null,singleLine=true,label={Text(if(d.file!=null)"已选择文件"else"粘贴播放源地址")},
+-                    placeholder={Text("https://…")},modifier=Modifier.fillMaxWidth(),
++                    placeholder={Text("https://… 或本地文件路径")},modifier=Modifier.fillMaxWidth(),
+                     trailingIcon={if(!d.connectEngine)IconButton(onClick={picker.launch(arrayOf("*/*"))}){Icon(Icons.Filled.FolderOpen,"选择播放源文件",tint=Color(0xFFFFCA55))}},
+                     isError=probeError!=null)
+                 OutlinedTextField(name,{name=it;prepared=null},label={Text("名称（可选）")},singleLine=true,modifier=Modifier.fillMaxWidth())
+ diff --git a/app/src/test/java/com/oflinetok/app/sources/SourceLocalPathTest.kt b/app/src/test/java/com/oflinetok/app/sources/SourceLocalPathTest.kt
+new file mode 100644
+index 0000000..0a5dcd8
+--- /dev/null
++++ b/app/src/test/java/com/oflinetok/app/sources/SourceLocalPathTest.kt
+@@ -0,0 +1,51 @@
++package com.oflinetok.app.sources
++
++import org.junit.Assert.*
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++import java.io.File
++
++class SourceLocalPathTest{
++    @get:Rule val tmp=TemporaryFolder()
++
++    @Test fun recognisesTypedFilePathsButNotUrls(){
++        assertTrue(SourceLocalPath.looksLike("Download/hongguo_tvbox_minimal(1).json"))
++        assertTrue(SourceLocalPath.looksLike("/sdcard/Download/config.json"))
++        assertTrue(SourceLocalPath.looksLike("storage/emulated/0/tv.json"))
++        assertFalse(SourceLocalPath.looksLike("file.json"))
++        assertTrue(SourceLocalPath.looksLike("sub\\tv.m3u"))
++        assertFalse(SourceLocalPath.looksLike("https://example.invalid/config.json"))
++        assertFalse(SourceLocalPath.looksLike("http://example.invalid/tv"))
++        assertFalse(SourceLocalPath.looksLike("rtmp://live.invalid/app/s"))
++        assertFalse(SourceLocalPath.looksLike(""))
++        assertFalse(SourceLocalPath.looksLike("just words"))
++        assertFalse(SourceLocalPath.looksLike("config.json"))
++    }
++
++    @Test fun titleFallsBackToFileName(){
++        assertEquals("hongguo_tvbox_minimal(1)",SourceLocalPath.titleOf("Download/hongguo_tvbox_minimal(1).json",""))
++        assertEquals("自定义名称",SourceLocalPath.titleOf("/sdcard/a.json","自定义名称"))
++        assertEquals("x",SourceLocalPath.titleOf("x.json",""))
++    }
++
++    @Test fun candidatesCoverSdCardAndAppRoots(){
++        val root=tmp.newFolder("files")
++        val list=SourceLocalPath.candidates(listOf(root),"Download/a.json").map{it.path}
++        assertTrue(list.contains("Download/a.json"))
++        assertTrue(list.contains("/storage/emulated/0/Download/a.json"))
++        assertTrue(list.contains("/sdcard/Download/a.json"))
++        assertTrue(list.contains(File(root,"Download/a.json").path))
++        assertFalse(list.contains("/storage/emulated/0/Download/Download/a.json"))
++        val abs=SourceLocalPath.candidates(listOf(root),"/sdcard/b.json").map{it.path}
++        assertEquals("/sdcard/b.json",abs.first())
++    }
++
++    @Test fun readsFileUnderRootAndStripsBom(){
++        val root=tmp.newFolder("ext")
++        val f=File(root,"tv.json");f.writeText("\uFEFF{\"sites\":[]}")
++        assertEquals("{\"sites\":[]}",SourceLocalPath.read(listOf(root),"tv.json"))
++        assertNull(SourceLocalPath.read(listOf(root),"missing.json"))
++        assertNull(SourceLocalPath.read(listOf(root),"tv.json",maxBytes=2))
++    }
++}
+ diff --git a/docs/V3-development.md b/docs/V3-development.md
+index 1517dab..f668119 100644
+--- a/docs/V3-development.md
++++ b/docs/V3-development.md
+@@ -28,3 +28,6 @@
+ 预览版12：自动识别 JS/JAR/Python/Lua/WASM/DEX/APK/SO/ZIP/Kodi 描述及既有声明式播放格式；可执行插件仅存元数据、显示未启用，不加载代码，不宣称兼容这些运行时。新增网页链接分类，HTTP(S)网页经用户点击交给Android浏览器处理；保留所有媒体类型布局。统一本地、网络、私密Exo/VLC进度控件，3dp渐变轨道、圆形滑块、时间显示、按下预览及松手seek、无障碍进度语义，直播隐藏进度。新增格式识别测试，设备体验和编译尚待验证。
+ 
+ 预览版32：播放源接入 TVBoxOSC 播放加载方案。导入配置时解析 `parses`（解析接口列表）、`flags`（平台标识）和站点 `playUrl`，随站源保存；播放时按 TVBox 规则判断直链或需要解析，依次执行 `json:` 解析接口（Type 1，`接口 + URL 编码后的页面地址`）、`parse:名称` 指定解析、站点 `playUrl` 网页前缀（Type 0）以及配置内全部解析接口，最后用系统 WebView 嗅探页面中的 m3u8/mp4 等视频请求。Type 4 引擎返回完整 `playerContent`（parse/jx/url 清晰度列表/video:// 协议/header），解析出的 Referer、Cookie、User-Agent 等请求头会传给 ExoPlayer 与 VLC。播放页显示“正在解析播放地址”，失败时给出具体原因并保留切换线路/浏览器打开入口。不下载执行第三方 JAR/JS/Python 插件。
++
++
++预览版33：导入播放源时，如果输入框里填的是本地文件路径（如 `Download/xxx.json`、`/sdcard/Download/xxx.json` 或 `content://` 地址），会直接尝试读取该文件并按内容识别，不再报“请输入有效的 HTTP、HTTPS 或支持的播放地址”；没有存储权限时提示改用输入框右侧的文件夹按钮选文件。配置全部是 TVBox 插件站点时，导入后的提示会明确说明这些站点依赖 TVBox 插件引擎（JAR/DEX、JS、Python 等），当前版本还不能运行插件。
+\ No newline at end of file
