@@ -29,6 +29,10 @@ class SourceEngineTest{
         assertTrue(SourceEngine.Csp.needsProvider)
         assertFalse(SourceEngine.CmsJson.needsProvider)
         assertEquals(SourceKind.Plugin,SourceImportRules.siteKind(JSONObject().put("api","csp_Config").put("name","配置管理")))
+        assertEquals(SourceKind.Drama,SourceImportRules.siteKind(JSONObject().put("api","csp_AppDrama2").put("name","干饭APP")))
+        assertEquals(SourceKind.Video,SourceImportRules.siteKind(JSONObject().put("api","csp_SsspGuard").put("name","短视频")))
+        assertEquals(SourceKind.Live,SourceImportRules.siteKind(JSONObject().put("api","csp_LiveGzGuard").put("name","看球")))
+        assertEquals(SourceKind.Plugin,SourceImportRules.siteKind(JSONObject().put("api","csp_BpanSoGuard").put("name","盘他嘟嘟")))
         assertEquals(SourceKind.Live,SourceImportRules.siteKind(JSONObject().put("name","网络直播")))
     }
 

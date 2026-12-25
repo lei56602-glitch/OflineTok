@@ -251,6 +251,18 @@ internal object SourceCatalog{
                 val raw=source.categories[group].orEmpty().split("|",limit=2)
                 val type=raw.getOrNull(0).takeIf{it in setOf("movie","tv")}?:if(source.kind==SourceKind.Drama)"tv" else "movie"
                 val tag=raw.getOrNull(1).orEmpty().ifBlank{"热门"}
+                if(query.isNotBlank()){
+                    val searchUrl=Uri.parse("https://movie.douban.com/j/subject_suggest").buildUpon().appendQueryParameter("q",query).build().toString()
+                    val response=fetch(searchUrl,access=access,referer="https://movie.douban.com/",timeoutMs=7000)
+                    val rows=org.json.JSONTokener(response.text).nextValue() as? JSONArray?:JSONArray()
+                    return source.copy(items=(0 until minOf(rows.length(),60)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
+                        val id=o.optString("id").trim();val title=o.optString("title").trim()
+                        if(id.isBlank()||title.isBlank())null else nativeItem("douban:$id",title,
+                            SourceArtwork.resolve(response.url,o.optString("img").ifBlank{o.optString("cover")}),
+                            if(type=="tv")SourceImportRules.categoryKind(group)else SourceKind.Film,group.ifBlank{"影视"},
+                            external="https://movie.douban.com/subject/$id/",meta=SourceMetadata(year=o.optString("year")))
+                    }},page=page,pageCount=page,cms=true)
+                }
                 val url=Uri.parse("https://movie.douban.com/j/search_subjects").buildUpon()
                     .appendQueryParameter("type",type).appendQueryParameter("tag",tag).appendQueryParameter("sort","recommend")
                     .appendQueryParameter("page_limit","20").appendQueryParameter("page_start",((page-1).coerceAtLeast(0)*20).toString())
