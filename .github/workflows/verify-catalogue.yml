@@ -17,10 +17,17 @@ jobs:
             name,url = row
             try:
               with requests.get(url, headers={'User-Agent':'XiaoLiVideo/3.0 (TVBox-compatible)', 'Accept':'application/json, text/plain;q=0.9'},timeout=12,allow_redirects=False,stream=True) as response:
-                data=next(response.iter_content(512*1024),b'')
+                data=response.raw.read(524288,decode_content=True)
+                print(name,"bytes",len(data),"type",response.headers.get('Content-Type','')[:48],"json markers",data.count(b'"sites"'),data.count(b'csp_'),"base64", bool(re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data)),"magic",data[:4].hex())
+                if re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data):
+                  try:
+                    import base64
+                    decoded=base64.b64decode(data)
+                    if decoded.strip().startswith(b'{'):data=decoded
+                  except Exception: pass
                 shape='HTML' if data.strip().startswith(b'<') else 'other'
                 try:
-                  body=json.loads(data)
+                  body=json.loads(data.decode('utf-8-sig'))
                   if isinstance(body,dict):
                     sites=body.get("sites",[])
                     api={s.get('api') for s in sites if isinstance(s,dict) and isinstance(s.get('api'),str)}
@@ -29,6 +36,6 @@ jobs:
                 except Exception: pass
                 print(name,response.status_code,shape)
             except Exception as ex:print(name,type(ex).__name__)
-          checks=[("FeiMao","https://xn--z7x900a.net/tv"),("FanTaiYing","http://www.xn--sss604efuw.cc/tv"),("Douban","https://movie.douban.com/j/search_subjects?type=movie&tag=%E7%83%AD%E9%97%A8&sort=recommend&page_limit=20&page_start=0"),("360","https://api.web.360kan.com/v1/filter/list?catid=1&rank=rankhot&cat=&area=&year=&pageno=1&size=24")]
+          checks=[("FanTaiYing2","http://www.xn--sss604efuw.net/tv"),("FanTaiYing","http://www.xn--sss604efuw.cc/tv"),("DoubanDetail","https://m.douban.com/rexxar/api/v2/movie/1292052"),("360","https://api.web.360kan.com/v1/filter/list?catid=1&rank=rankhot&cat=&area=&year=&pageno=1&size=24")]
           with concurrent.futures.ThreadPoolExecutor(3) as pool:list(pool.map(check,checks))
           PY
