@@ -45,4 +45,12 @@ class SourcePayloadTest{
         val zipped=output{GZIPOutputStream(it).use{out->out.write(ByteArray(4096){65})}}
         assertTrue(runCatching{SourcePayload.decode(zipped,limit=1024)}.isFailure)
     }
+    @Test fun extractsJsoncFromMarkedJpegWithoutTreatingPlainImageAsConfig(){
+        val json="""{"sites":[],// site comment
+          "lives":[]}"""
+        val encoded=Base64.getEncoder().encodeToString(json.toByteArray())
+        val wrapped=byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xd9.toByte())+"source**$encoded".toByteArray()
+        assertEquals(json.substringBefore("// site comment" ).trimEnd()+"\n          \"lives\":[]}",SourcePayload.decode(wrapped))
+        assertTrue(runCatching{SourcePayload.decode(byteArrayOf(0xff.toByte(),0xd8.toByte(),0xff.toByte(),0xd9.toByte()))}.isFailure)
+    }
 }

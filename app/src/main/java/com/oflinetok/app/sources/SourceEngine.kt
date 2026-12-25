@@ -10,7 +10,8 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
     XPath("声明式 XPath"),Library("网络媒体库"),Web("外部网页"),Direct("直接媒体"),
     Csp("TVBox / CatVod CSP",true),RulePlugin("XBPQ / XYQ 规则插件",true),
     JavaScript("JavaScript / DRPY",true),Python("Python",true),Lua("Lua",true),Wasm("WebAssembly",true),
-    AndroidPlugin("Android / 原生插件",true),OtherPlugin("其他插件",true),Bridge("授权兼容引擎"),Runtime("内置 Type 4 引擎");
+    AndroidPlugin("Android / 原生插件",true),OtherPlugin("其他插件",true),Bridge("授权兼容引擎"),Runtime("内置 Type 4 引擎"),
+    NativeDouban("豆瓣影视目录"),Native360("360影视目录"),NativeHtml("网页影视目录"),NativeBili("哔哩影视目录");
 
     companion object{
         fun parse(s:String)=entries.firstOrNull{it.name==s}?:Unknown
@@ -32,6 +33,15 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
             val api=site.optString("api").trim()
             val ext=site.optJSONObject("ext")
             val declared=ext?.optString("format").orEmpty().lowercase(Locale.ROOT)
+            when(api.lowercase(Locale.ROOT)){
+                "csp_douban","csp_douban2"->return NativeDouban
+                "csp_ygp"->return NativeDouban
+                "csp_sp360","csp_gz360"->return Native360
+                "csp_bili","csp_biliguard"->return NativeBili
+            }
+            val externalBase=site.optString("ext").takeIf{it.startsWith("https://",true)||it.startsWith("http://",true)}
+                ?:ext?.let{value->listOf("siteUrl","site_url","url","api").firstNotNullOfOrNull{k->value.optString(k).takeIf{it.startsWith("https://",true)||it.startsWith("http://",true)}}}
+            if(api.startsWith("csp_",true)&&externalBase!=null)return NativeHtml
             return when{
                 declared in setOf("xpath","xpath-xml")&&SourceImportRules.siteEndpoint(site)!=null->XPath
                 declared in setOf("playlist","m3u")&&SourceImportRules.siteEndpoint(site)!=null->Playlist

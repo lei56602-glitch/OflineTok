@@ -19,7 +19,7 @@ internal object SourceBrowsePolicy{
     fun itemAvailable(item:SourceMedia):Boolean=when(item.kind){
         SourceKind.Plugin->false
         SourceKind.Web->item.externalUrl.isNotBlank()
-        else->item.episodes.any{it.lines.isNotEmpty()}||item.remoteId.isNotBlank()
+        else->item.episodes.any{it.lines.isNotEmpty()}||item.remoteId.isNotBlank()||(item.externalUrl.isNotBlank()&&SourceCatalog.allowed(item.externalUrl))
     }
     fun stationAvailable(source:MediaSource,kind:SourceKind)=source.state==SourceImportState.Ready&&kind!=SourceKind.Plugin&&SourceProject.hasKind(source,kind)&&(source.items.any{it.kind==kind&&itemAvailable(it)}||source.cms&&source.categories.isNotEmpty())
     fun selectedStation(stations:List<MediaSource>,requested:String?):String?=if(requested==ALL_STATIONS)null else requested?.takeIf{id->stations.any{it.id==id}}?:stations.firstOrNull()?.id

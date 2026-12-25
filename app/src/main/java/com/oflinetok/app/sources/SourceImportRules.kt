@@ -54,7 +54,8 @@ internal object SourceImportRules{
         val result=mutableListOf<SourceImportInfo>()
         if(sites!=null)for(i in 0 until minOf(sites.length(),100)){
             val site=sites.optJSONObject(i)?:continue
-            result.add(SourceImportInfo(siteKind(site),if(siteEndpoint(site)==null)SourceImportState.Unsupported else SourceImportState.Unverified))
+            val engine=SourceEngine.site(site)
+            result.add(SourceImportInfo(siteKind(site),if(engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)||siteEndpoint(site)!=null)SourceImportState.Unverified else SourceImportState.Unsupported))
         }
         if(lives!=null)for(i in 0 until minOf(lives.length(),100)){
             val live=lives.optJSONObject(i)?:continue

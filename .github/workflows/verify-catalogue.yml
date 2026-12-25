@@ -1,48 +1,24 @@
-name: Check catalogue protocol
+name: Verify TVBox source adapters
 on:
   push:
     branches: [verify/vod-type3]
 permissions:
   contents: read
 jobs:
-  compatibility:
+  build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 20
     steps:
-      - name: Check catalogue content types (no binaries, redirects or credentials)
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and run adapter regression tests
         run: |
-          python3 - <<'PY'
-          import json, requests, concurrent.futures, re
-          def check(row):
-            name,url = row
-            try:
-              with requests.get(url, headers={'User-Agent':'XiaoLiVideo/3.0 (TVBox-compatible)', 'Accept':'application/json, text/plain;q=0.9',**({'Referer':'https://m.douban.com/movie/subject/1292052/'} if name=='DoubanDetail' else {})},timeout=12,allow_redirects=False,stream=True) as response:
-                data=response.raw.read(524288,decode_content=True)
-                print(name,"bytes",len(data),"type",response.headers.get('Content-Type','')[:48],"json markers",data.count(b'"sites"'),data.count(b'csp_'),"base64", bool(re.fullmatch(rb'[A-Za-z0-9_+/=\r\n\-]+',data)),"magic",data[:4].hex())
-                if data.startswith(b'\xff\xd8'):
-                  tail=data[data.rfind(b'\xff\xd9')+2:]
-                  print(name,"image tail length",len(tail),"marked b64",bool(re.search(rb'[A-Za-z0-9]{2,16}\*\*',data)),"text max",max(map(len,re.findall(rb'[A-Za-z0-9/+_=]{20,}',data)),default=0))
-                  candidate=re.search(rb'\*\*([A-Za-z0-9+/_=-]{100,})',data)
-                  if candidate:
-                    import base64
-                    decoded=base64.urlsafe_b64decode(candidate[1]+b'==')
-                    print(name,"JSON envelope",decoded.strip().startswith(b'{'), "gzip",decoded.startswith(b'\x1f\x8b'))
-                    if decoded.strip().startswith(b'{'):
-                      data=decoded
-                      print(name,"wrappers",len(data), "sites", data.count(b'"sites"'), "lives",data.count(b'"lives"'),"api",data.count(b'"api"'),"json_comments",len(re.findall(rb'(?m)^\s*//',data)),"trailing",len(re.findall(rb',\s*[}\]]',data)))
-                      data=re.sub(rb'(?m)^\s*//.*$',b'',data)
-                try: body=json.loads(data.decode("utf-8-sig"))
-                except Exception as ex:
-                  print(name,"failure",response.status_code,type(ex).__name__,getattr(ex,"lineno",0))
-                  return
-                sites=body.get("sites",[])
-                print(name,response.status_code,"JSON sites=",len(sites))
-                for i,s in enumerate(sites[:60]):
-                  method=s.get("api","")
-                  if re.fullmatch(r'csp_[a-zA-Z0-9_]{1,34}',method):
-                    e=s.get("ext")
-                    print("Station",i,re.sub(r"[^一-龥A-Za-z0-9]","",s.get("name",""))[:14],method, ("URL" if isinstance(e,str) and e.startswith("http") else type(e).__name__),list(e.keys())[:4] if isinstance(e,dict) else "")
-            except Exception as ex:print(name,type(ex).__name__)
-          checks=[("FanTaiYing","https://www.xn--sss604efuw.cc/tv"),("FeiMao","https://xn--z7x900a.net/tv")]
-          for row in checks: check(row)
-          PY
+          chmod +x gradlew
+          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*SourceEngineTest" --tests "*SourceImportRulesTest" --tests "*SourcePayloadTest" --tests "*SourceBrowsePolicyTest" --no-daemon
+          ./gradlew :spider-runtime:testDebugUnitTest --no-daemon
