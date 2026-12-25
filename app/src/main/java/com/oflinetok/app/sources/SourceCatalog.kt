@@ -24,7 +24,7 @@ internal data class SourceLine(val name:String,val url:String)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
     val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="",val metadata:SourceMetadata=SourceMetadata())
-internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="",val stationKey:String="",val engine:SourceEngine=SourceEngine.Unknown,val bridgeTarget:SourceBridgeTarget?=null,val runtimeId:String="")
+internal data class MediaSource(val id:String,val name:String,val url:String,val kind:SourceKind?,val items:List<SourceMedia>,val epg:String="",val cms:Boolean=false,val page:Int=1,val pageCount:Int=1,val categories:Map<String,String> = emptyMap(),val categoryNames:List<String> = emptyList(),val state:SourceImportState=SourceImportState.Ready,val notice:String="",val origin:String="",val stationKey:String="",val engine:SourceEngine=SourceEngine.Unknown,val bridgeTarget:SourceBridgeTarget?=null,val runtimeId:String="",val runtimeVersion:Int=0)
 internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
     private const val MAX_EPG_BYTES=32*1024*1024
@@ -98,7 +98,7 @@ internal object SourceCatalog{
         return MediaSource(id,title,address,SourceKind.Web,listOf(SourceMedia("web",title,category="外部网页",
             kind=SourceKind.Web,episodes=emptyList(),externalUrl=address)))
     }
-    fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url,access:SourceAccess=SourceAccess()):List<MediaSource>{
+    fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url,access:SourceAccess=SourceAccess(),context:Context?=null):List<MediaSource>{
         val detected=SourceFormat.byContent(text)
         if(detected.executable)return listOf(metadataFile(name,detected,id))
         if(detected==SourceFormat.Type.WEB&&allowed(base))return listOf(webSource(name,base,id))
@@ -146,8 +146,19 @@ internal object SourceCatalog{
             val stationKey=site.optString("key").trim().take(256)
             val endpoint=SourceImportRules.siteEndpoint(site)
             val categoryNames=site.optJSONArray("categories")?.let{a->(0 until a.length()).map{a.optString(it)}.filter{it.isNotBlank()}}.orEmpty()
+            // Type 4 has its own JSON catalogue/player contract; never treat it as a regular CMS.
+            val remote4=site.optInt("type",-1)==4&&endpoint!=null&&
+                site.optJSONObject("ext")?.optString("format").orEmpty().lowercase() !in setOf("cms","cms_json","cms_xml","playlist","m3u","media_json","xpath","xpath-xml")
+            if(remote4&&context!=null&&inferred in setOf(SourceKind.Film,SourceKind.Drama,SourceKind.Video)){
+                val api=resolve(base,requireNotNull(endpoint))
+                val ext=site.opt("ext")?.takeUnless{it==JSONObject.NULL}?.toString().orEmpty()
+                val entry=pending(title,sid,inferred,"Type 4 数据接口",origin=url).copy(stationKey=stationKey,engine=SourceEngine.Runtime)
+                val bound=runCatching{SourceRuntimeClient.register(context,entry,api,ext)}
+                result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,notice=it.localizedMessage?:"Type 4 接口未返回有效目录",url=api)})
+                continue
+            }
             if(endpoint==null){
-                result.add(pending(title,sid,inferred,"${engine.label}：需要可信兼容运行端；可在管理中连接授权媒体接口。",origin=url).copy(stationKey=stationKey,engine=engine))
+                result.add(pending(title,sid,inferred,"${engine.label}：当前内置引擎不支持此执行型插件；可连接站源明确提供的授权数据接口。",origin=url).copy(stationKey=stationKey,engine=engine))
             }else{
                 val api=resolve(base,endpoint)
                 runCatching{
@@ -193,7 +204,7 @@ internal object SourceCatalog{
     private fun pending(name:String,id:String,kind:SourceKind,notice:String,state:SourceImportState=SourceImportState.Unsupported,address:String="",origin:String=""):MediaSource=
         MediaSource(id,name,address,kind,listOf(SourceMedia("pending",name,category=if(state==SourceImportState.Failed)"接口不可用"else"待适配",description=notice,kind=kind,episodes=emptyList())),state=state,notice=notice,origin=origin)
 
-    fun prepareNetwork(name:String,url:String,kind:SourceKind?=null,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess()):PreparedSource{
+    fun prepareNetwork(name:String,url:String,kind:SourceKind?=null,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess(),context:Context?=null):PreparedSource{
         val address=url.trim()
         val scheme=address.substringBefore(':').lowercase()
         val title=name.ifBlank{runCatching{Uri.parse(address).host}.getOrNull()?:"网络播放源"}
@@ -214,37 +225,37 @@ internal object SourceCatalog{
         if(response.type.contains("text/html",true)||SourceFormat.byContent(response.text)==SourceFormat.Type.WEB)return PreparedSource.from(listOf(webSource(name,response.url,id)))
         if(response.type.startsWith("video/")||response.type.startsWith("audio/")&&!response.type.contains("mpegurl"))
             return PreparedSource.from(listOf(directSource(name,response.url,kind?:SourceKind.Video,id)),verified=false)
-        return preparePayload(name,address,response.text,kind,id,response.url,access)
+        return preparePayload(name,address,response.text,kind,id,response.url,access,context)
     }
     fun prepareFile(context:Context,uri:Uri,name:String,format:SourceFormat.Type,kind:SourceKind?=null,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess()):PreparedSource{
         if(format.executable&&format!=SourceFormat.Type.ZIP)return PreparedSource.from(listOf(metadataFile(name,format,id)))
-        return preparePayload(name,"",readFile(context,uri,access),kind,id,"",access)
+        return preparePayload(name,"",readFile(context,uri,access),kind,id,"",access,context)
     }
-    private fun preparePayload(name:String,url:String,text:String,kind:SourceKind?,id:String,base:String,access:SourceAccess):PreparedSource{
+    private fun preparePayload(name:String,url:String,text:String,kind:SourceKind?,id:String,base:String,access:SourceAccess,context:Context?=null):PreparedSource{
         val root=runCatching{JSONObject(text)}.getOrNull()
         val rows=root?.let{SourceImportRules.inspect(it)}.orEmpty()
         if(root?.has("sites")==true||root?.has("lives")==true){
             require(rows.isNotEmpty()){"配置没有有效的点播站点或直播列表"}
-            return PreparedSource(rows){importSources(name,url,text,kind,id,base,access)}
+            return PreparedSource(rows){importSources(name,url,text,kind,id,base,access,context)}
         }
         if(root?.has("plugins")==true||SourceFormat.byContent(text).executable){
             val manifest=root?.let{SourcePluginManifest.inspect(it,base)}
             if(root?.optString("schema")=="xiaoli.source-bridge.v1")require(manifest!=null&&manifest.unsupported==0&&manifest.adapters.isNotEmpty()){"兼容映射存在无效接口或站源身份"}
             if(manifest!=null&&manifest.adapters.isNotEmpty()){
                 val preview=manifest.adapters.map{a->SourceImportInfo(SourceKind.parse(a.kind)?:classify(a.name,SourceKind.Video),SourceImportState.Unverified)}
-                return PreparedSource(preview){importSources(name,url,text,kind,id,base,access)}
+                return PreparedSource(preview){importSources(name,url,text,kind,id,base,access,context)}
             }
-            return PreparedSource.from(importSources(name,url,text,kind,id,base,access))
+            return PreparedSource.from(importSources(name,url,text,kind,id,base,access,context))
         }
         if(allowed(url)&&((root?.has("list")==true&&(root.has("pagecount")||root.has("class")||root.optJSONArray("list")?.optJSONObject(0)?.has("vod_id")==true))||
             (text.contains("<rss",true)&&text.contains("<video",true)))){
             val preferred=kind?:classify(name,SourceKind.Film).takeUnless{it==SourceKind.Live}?:SourceKind.Film
             return PreparedSource(listOf(SourceImportInfo(preferred,SourceImportState.Unverified))){listOf(loadCms(name,url,preferred,id,access=access))}
         }
-        return PreparedSource.from(importSources(name,url,text,kind,id,base,access))
+        return PreparedSource.from(importSources(name,url,text,kind,id,base,access,context))
     }
-    fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess()):List<MediaSource> =
-        prepareNetwork(name,url,kind,id,access).complete()
+    fun loadSources(name:String,url:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),access:SourceAccess=SourceAccess(),context:Context?=null):List<MediaSource> =
+        prepareNetwork(name,url,kind,id,access,context).complete()
     private fun cmsUrl(url:String,action:String,page:Int=1,category:String?=null,query:String?=null,ids:String?=null):String{
         val old=Uri.parse(url)
         val b=old.buildUpon().clearQuery()
@@ -640,7 +651,7 @@ internal object SourceCatalog{
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()
-        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("stationKey",s.stationKey).put("engine",s.engine.name).put("runtimeId",s.runtimeId).put("items",JSONArray().apply{
+        sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("stationKey",s.stationKey).put("engine",s.engine.name).put("runtimeId",s.runtimeId).put("runtimeVersion",s.runtimeVersion).put("items",JSONArray().apply{
             s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("metadata",i.metadata.json()).put("episodes",JSONArray().apply{
                 i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
             }))}
@@ -658,7 +669,9 @@ internal object SourceCatalog{
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
                     SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
                 },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"),SourceMetadata.parse(i.optJSONObject("metadata")))
-            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"),s.optString("stationKey"),SourceEngine.parse(s.optString("engine")),runtimeId=s.optString("runtimeId"))
+            },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"),s.optString("stationKey"),SourceEngine.parse(s.optString("engine")),runtimeId=s.optString("runtimeId"),runtimeVersion=s.optInt("runtimeVersion")).let{feed->
+                if(feed.runtimeId.isNotBlank()&&feed.runtimeVersion!=2)feed.copy(runtimeId="",runtimeVersion=0,items=emptyList(),cms=false,state=SourceImportState.Unsupported,notice="旧独立引擎记录，请重新识别播放源")else feed
+            }
         }
     }.getOrDefault(emptyList())
 }

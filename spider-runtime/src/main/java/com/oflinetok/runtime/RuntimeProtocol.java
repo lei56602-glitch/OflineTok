@@ -14,7 +14,7 @@ final class RuntimeProtocol {
         if(!query.isEmpty()) result=parse(spider.searchContent(query,false,Integer.toString(page)));
         else if(!category.isEmpty()) result=parse(spider.categoryContent(category,Integer.toString(page),false,new HashMap<>()));
         else {
-            JSONObject home=parse(spider.homeContent(false));
+            JSONObject home=parse(spider.homeContent(true));
             JSONArray classes=home.optJSONArray("class");
             JSONArray first=home.optJSONArray("list");
             if(page==1 && (first==null||first.length()==0)){

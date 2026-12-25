@@ -26,11 +26,6 @@
     <!-- Lets the user install a downloaded update through Android's installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <uses-permission android:name="com.oflinetok.runtime.CATALOG" />
-    <queries>
-        <package android:name="com.oflinetok.runtime" />
-        <provider android:authorities="com.oflinetok.runtime.catalog" />
-    </queries>
 
     <application
         android:name=".OflineTokApp"

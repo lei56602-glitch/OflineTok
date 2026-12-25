@@ -1,48 +1,44 @@
 package com.oflinetok.app.sources
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Signature-protected companion protocol. Only approved station identity / episode IDs are sent. */
+/** Private same-app data protocol; no runtime code loading. */
 internal object SourceRuntimeClient {
-    private val uri=Uri.parse("content://com.oflinetok.runtime.catalog")
+    private val uri=Uri.parse("content://com.oflinetok.app.engine.catalog")
     private fun invoke(context:Context,method:String,extras:Bundle):Pair<String,JSONObject>{
         val answer=try{context.contentResolver.call(uri,method,null,extras)}
-        catch(e:SecurityException){error("独立引擎签名不匹配，请安装同一次构建的两个 APK")}
-        catch(e:IllegalArgumentException){error("未安装独立运行引擎")}
-        ?:error("独立运行引擎未启动")
+        catch(e:SecurityException){error("内置引擎访问被拒绝")}
+        catch(e:IllegalArgumentException){error("内置引擎暂不可用")}
+        ?:error("内置引擎暂未启动")
         answer.getString("error")?.let{error(it)}
         val id=answer.getString("id")?:error("引擎未返回站源标识")
         val raw=answer.getString("json")?:error("引擎没有返回目录数据")
         require(raw.length<=240000){"引擎返回数据过大"}
         return id to JSONObject(raw)
     }
-    fun openSettings(context:Context,source:MediaSource?=null){
-        val intent=context.packageManager.getLaunchIntentForPackage("com.oflinetok.runtime")
-            ?:error("请先安装本次构建中的独立运行引擎 APK")
-        if(source!=null){
-            val origin=source.origin.ifBlank{source.url}.trim()
-            val parsed=SourceAddress.parse(origin)?:error("站源缺少配置地址")
-            require(parsed.query==null&&parsed.fragment==null){"请勿将带授权参数的地址交给独立引擎"}
-            intent.putExtra("origin",origin).putExtra("key",source.stationKey).putExtra("name",source.name)
-        }
-        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }
-    fun connect(context:Context,old:MediaSource):MediaSource{
-        val origin=old.origin.ifBlank{old.url}.trim()
-        val parsed=SourceAddress.parse(origin)?:error("当前站源缺少可匹配的配置地址")
-        require(parsed.query==null&&parsed.fragment==null){"含授权参数的地址不能自动传给独立引擎"}
-        val (id,json)=invoke(context,"connect",Bundle().apply{
-            putString("origin",origin);putString("key",old.stationKey);putString("name",old.name)
+    fun register(context:Context,old:MediaSource,endpoint:String,extend:String):MediaSource{
+        val api=SourceAddress.request(endpoint)?.takeIf{it.startsWith("https://")}?:error("Type 4 数据接口需要 HTTPS")
+        val (id,json)=invoke(context,"register",Bundle().apply{
+            putString("origin",old.origin.ifBlank{api});putString("key",old.stationKey);putString("name",old.name.take(256))
+            putString("endpoint",api);putString("extend",extend)
         })
-        val result=SourceRuntimeCodec.catalog(old.copy(runtimeId=id,engine=SourceEngine.Runtime,origin=origin,url="",cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
-        require(result.items.isNotEmpty()){"引擎已连接，但没有返回可用影视目录"}
+        val result=SourceRuntimeCodec.catalog(old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Runtime,url="",cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
+        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
         return result
+    }
+    fun refresh(context:Context,source:MediaSource):MediaSource{
+        require(source.runtimeVersion==2&&source.runtimeId.isNotBlank()){"请重新识别该源的原始配置"}
+        val result=page(context,source,1,"","")
+        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎未返回影视目录"}
+        return result
+    }
+    fun remove(context:Context,id:String){
+        if(id.isNotBlank())runCatching{context.contentResolver.call(uri,"remove",null,Bundle().apply{putString("id",id)})}
     }
     fun page(context:Context,source:MediaSource,page:Int,group:String,query:String):MediaSource{
         val (_,json)=invoke(context,"catalog",Bundle().apply{
