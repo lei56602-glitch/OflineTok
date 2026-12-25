@@ -47,7 +47,7 @@ internal object SourceCatalog{
         SourcePayload.decode(SourcePayload.readBytes(input,maxBytes),maxBytes,access.key,access.algorithm,access.iv)
     fun readFile(context:Context,uri:Uri,access:SourceAccess=SourceAccess())=read(requireNotNull(context.contentResolver.openInputStream(uri)),access=access)
     private data class Response(val url:String,val text:String,val type:String)
-    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess(),referer:String=""):Response{
+    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess(),referer:String="",timeoutMs:Int=12000):Response{
         var address=SourceAddress.request(initial)?:error("请输入有效的 HTTP 或 HTTPS 地址")
         val visited=hashSetOf<String>()
         repeat(5){hop->
@@ -55,7 +55,7 @@ internal object SourceCatalog{
             val conn=URL(address).openConnection() as HttpURLConnection
             try{
                 conn.instanceFollowRedirects=false
-                conn.connectTimeout=12000;conn.readTimeout=18000
+                conn.connectTimeout=timeoutMs.coerceIn(1000,12000);conn.readTimeout=(timeoutMs*1.5).toInt().coerceIn(1500,18000)
                 conn.setRequestProperty("Accept","application/json, application/vnd.apple.mpegurl, audio/x-mpegurl, text/plain, */*")
                 conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0 (TVBox-compatible)")
                 if(referer.isNotBlank())conn.setRequestProperty("Referer",referer)
@@ -222,7 +222,7 @@ internal object SourceCatalog{
             val base=site.optString("ext").takeIf(::allowed)
                 ?:listOf("siteUrl","site_url","url","api").firstNotNullOfOrNull{k->ext?.optString(k)?.takeIf(::allowed)}
                 ?:error("该站源没有公开网页地址")
-            val response=fetch(base,access=access)
+            val response=fetch(base,access=access,timeoutMs=5000)
             val doc=org.jsoup.Jsoup.parse(response.text,response.url)
             val rows=doc.select(".module-item,.myui-vodlist__box,.stui-vodlist__box,.vodlist_box,.bt_img li,.video-item,article").take(300)
             val candidates=if(rows.isEmpty())doc.select("a[href]").take(600)else rows
@@ -255,7 +255,7 @@ internal object SourceCatalog{
                     .appendQueryParameter("type",type).appendQueryParameter("tag",tag).appendQueryParameter("sort","recommend")
                     .appendQueryParameter("page_limit","20").appendQueryParameter("page_start",((page-1).coerceAtLeast(0)*20).toString())
                     .apply{if(query.isNotBlank())appendQueryParameter("q",query)}.build().toString()
-                val response=fetch(url,access=access,referer="https://movie.douban.com/")
+                val response=fetch(url,access=access,referer="https://movie.douban.com/",timeoutMs=7000)
                 val rows=JSONObject(response.text).optJSONArray("subjects")?:JSONArray()
                 (0 until minOf(rows.length(),100)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
                     val id=o.optString("id").trim();val title=o.optString("title").trim()
@@ -274,7 +274,7 @@ internal object SourceCatalog{
                     .appendQueryParameter("cat","").appendQueryParameter("area","").appendQueryParameter("year","")
                     .appendQueryParameter("pageno",page.toString()).appendQueryParameter("size","24")
                     .apply{if(query.isNotBlank())appendQueryParameter("keyword",query)}.build().toString()
-                val response=fetch(url,access=access,referer="https://www.360kan.com/")
+                val response=fetch(url,access=access,referer="https://www.360kan.com/",timeoutMs=7000)
                 val data=JSONObject(response.text).optJSONObject("data")?:JSONObject()
                 val rows=data.optJSONArray("movies")?:JSONArray()
                 (0 until minOf(rows.length(),100)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
@@ -296,7 +296,7 @@ internal object SourceCatalog{
                 val keyword=query.ifBlank{when(type){2->"电视剧";3->"综艺";4->"动漫";else->"电影"}}
                 val url=Uri.parse("https://api.bilibili.com/x/web-interface/search/type").buildUpon()
                     .appendQueryParameter("search_type","video").appendQueryParameter("keyword",keyword).appendQueryParameter("page",page.toString()).build().toString()
-                val response=fetch(url,access=access,referer="https://www.bilibili.com/")
+                val response=fetch(url,access=access,referer="https://www.bilibili.com/",timeoutMs=7000)
                 val data=JSONObject(response.text).optJSONObject("data")?:JSONObject()
                 val rows=data.optJSONArray("result")?:JSONArray()
                 (0 until minOf(rows.length(),100)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
@@ -321,7 +321,7 @@ internal object SourceCatalog{
         if(source.engine==SourceEngine.NativeDouban){
             val id=item.remoteId.removePrefix("douban:")
             require(id.matches(Regex("[0-9]{1,24}"))){"豆瓣影片编号无效"}
-            val response=fetch("https://m.douban.com/rexxar/api/v2/movie/$id",access=access,referer="https://m.douban.com/movie/subject/$id/")
+            val response=fetch("https://m.douban.com/rexxar/api/v2/movie/$id",access=access,referer="https://m.douban.com/movie/subject/$id/",timeoutMs=7000)
             val obj=JSONObject(response.text)
             val image=obj.optJSONObject("pic")?.let{it.optString("normal").ifBlank{it.optString("large")}}.orEmpty()
             val rating=obj.optJSONObject("rating")?.optString("value").orEmpty()
@@ -343,7 +343,7 @@ internal object SourceCatalog{
         val type=parts.getOrNull(1)?.toIntOrNull()?.takeIf{it in 1..4}?:1
         val id=parts.getOrNull(2)?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,128}"))}?:error("360 影视编号无效")
         val url=Uri.parse("https://api.web.360kan.com/v1/detail").buildUpon().appendQueryParameter("cat",type.toString()).appendQueryParameter("id",id).build().toString()
-        val response=fetch(url,access=access,referer="https://www.360kan.com/")
+        val response=fetch(url,access=access,referer="https://www.360kan.com/",timeoutMs=7000)
         val data=JSONObject(response.text).optJSONObject("data")?:JSONObject()
         val episodes=mutableListOf<SourceEpisode>()
         val groups=data.optJSONObject("allepidetail")
