@@ -23,8 +23,8 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 49
-        versionName = "3.0-preview33"
+        versionCode = 50
+        versionName = "3.0-preview34"
         buildConfigField("String", "COVER_AES_KEY", buildStringLiteral(coverConfig("cover.aes.key")))
         buildConfigField("String", "COVER_AES_IV", buildStringLiteral(coverConfig("cover.aes.iv")))
         buildConfigField("String", "COVER_AES_SALT", buildStringLiteral(coverConfig("cover.aes.salt")))

@@ -1,0 +1,245 @@
+package com.oflinetok.runtime;
+
+import android.content.Context;
+
+import com.fongmi.quickjs.host.Host;
+import com.github.catvod.crawler.Spider;
+import com.github.catvod.net.Net;
+import com.github.catvod.utils.Local;
+import com.github.catvod.utils.RuntimeModule;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+
+import dalvik.system.DexClassLoader;
+import okhttp3.HttpUrl;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/**
+ * TVBox spider runtime: loads the JAR/DEX plugin referenced by a configuration's {@code spider}
+ * field and returns {@code com.github.catvod.spider.<api>} instances.
+ *
+ * <p>Only this private {@code :catalog} process loads executable plugin code; the UI process talks
+ * to it through {@link CatalogProvider}. Packages are cached by MD5 under the app's no-backup
+ * directory so a re-import never downloads an unchanged spider twice.
+ */
+final class JarCatalog {
+    private static final long MAX_BYTES = 64L * 1024 * 1024;
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(40, TimeUnit.SECONDS)
+            .callTimeout(90, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build();
+
+    private static final ConcurrentHashMap<String, DexClassLoader> LOADERS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Method> PROXIES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Object> LOCKS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, Spider> SPIDERS = new ConcurrentHashMap<>();
+
+    private JarCatalog() {
+    }
+
+    static boolean isSupportedApi(String api) {
+        return api != null && api.matches("csp_[A-Za-z0-9_$]{1,120}");
+    }
+
+    /** Splits "url;md5;hash" like FongMi/TVBox JarLoader. Only plain http(s) URLs are accepted. */
+    static String[] parseSpec(String jar) {
+        if (jar == null) return null;
+        String[] parts = jar.split(";md5;", 2);
+        String url = parts[0].trim();
+        String md5 = parts.length > 1 ? parts[1].trim().toLowerCase(Locale.ROOT) : "";
+        if (!md5.matches("[a-f0-9]{32}")) md5 = "";
+        HttpUrl parsed = HttpUrl.parse(url);
+        if (parsed == null || !(parsed.scheme().equals("https") || parsed.scheme().equals("http"))) return null;
+        if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) return null;
+        return new String[]{url, md5};
+    }
+
+    private static Object lock(String key) {
+        return LOCKS.computeIfAbsent(key, k -> new Object());
+    }
+
+    static DexClassLoader loader(Context context, String jar) throws Exception {
+        String[] spec = parseSpec(jar);
+        if (spec == null) throw new IllegalArgumentException("spider 插件地址无效");
+        String url = spec[0];
+        String md5 = spec[1];
+        String cacheKey = md5.isEmpty() ? md5Hex(url) : md5;
+        File dir = new File(context.getNoBackupFilesDir(), "tvbox_spiders");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("插件缓存目录不可用");
+        File file = new File(dir, cacheKey + ".jar");
+        DexClassLoader ready = LOADERS.get(cacheKey);
+        if (ready != null && file.isFile()) return ready;
+        synchronized (lock(cacheKey)) {
+            ready = LOADERS.get(cacheKey);
+            if (ready != null) return ready;
+            if (!file.isFile() || !checksum(file, md5)) download(url, md5, file, dir);
+            file.setReadOnly();
+            File optimized = new File(context.getCodeCacheDir(), "spider_" + cacheKey);
+            if (!optimized.isDirectory() && !optimized.mkdirs()) throw new IllegalStateException("插件运行目录不可用");
+            DexClassLoader loader = new DexClassLoader(file.getAbsolutePath(), optimized.getAbsolutePath(), dir.getAbsolutePath(), RuntimeModule.getSpiderClassLoader());
+            initDex(loader, context);
+            captureProxy(cacheKey, loader);
+            LOADERS.put(cacheKey, loader);
+            return loader;
+        }
+    }
+
+    private static void initDex(DexClassLoader loader, Context context) throws Exception {
+        try {
+            Class<?> init = loader.loadClass("com.github.catvod.spider.Init");
+            init.getMethod("init", Context.class).invoke(null, context);
+        } catch (ClassNotFoundException ignored) {
+            // Older spiders do not ship an Init class.
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception error) throw error;
+            if (cause instanceof Error error) throw error;
+            throw e;
+        }
+    }
+
+    private static void captureProxy(String cacheKey, DexClassLoader loader) {
+        try {
+            Class<?> proxy = loader.loadClass("com.github.catvod.spider.Proxy");
+            PROXIES.put(cacheKey, proxy.getMethod("proxy", Map.class));
+        } catch (Throwable ignored) {
+            // Spider does not expose a local proxy; not every plugin needs one.
+        }
+    }
+
+    private static void download(String url, String md5, File target, File dir) throws Exception {
+        File tmp = File.createTempFile("spider-", ".part", dir);
+        try {
+            Request request = new Request.Builder().url(url)
+                    .header("User-Agent", "XiaoLiVideo/3.0 (TVBox-compatible)")
+                    .build();
+            try (Response response = CLIENT.newCall(request).execute()) {
+                if (!response.isSuccessful()) throw new IllegalStateException("插件下载失败（HTTP " + response.code() + "）");
+                ResponseBody body = response.body();
+                if (body == null) throw new IllegalStateException("插件下载失败（无内容）");
+                try (InputStream in = body.byteStream(); FileOutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buffer = new byte[16384];
+                    long total = 0;
+                    int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        total += n;
+                        if (total > MAX_BYTES) throw new IllegalStateException("插件文件过大");
+                        out.write(buffer, 0, n);
+                    }
+                    out.getFD().sync();
+                }
+            }
+            if (!md5.isEmpty() && !checksum(tmp, md5)) throw new IllegalStateException("插件校验失败，文件可能已损坏或被替换");
+            if (target.exists() && !target.delete()) throw new IllegalStateException("旧插件文件无法替换");
+            if (!tmp.renameTo(target)) throw new IllegalStateException("插件文件保存失败");
+        } finally {
+            if (tmp.exists()) tmp.delete();
+        }
+    }
+
+    private static boolean checksum(File file, String expected) {
+        if (expected == null || expected.isEmpty()) return file.isFile() && file.length() > 0;
+        if (!file.isFile()) return false;
+        String actual = md5File(file);
+        return expected.equalsIgnoreCase(actual);
+    }
+
+    private static String md5File(File file) {
+        try (InputStream in = new java.io.FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            byte[] buffer = new byte[16384];
+            int n;
+            while ((n = in.read(buffer)) != -1) digest.update(buffer, 0, n);
+            return hex(digest.digest());
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static String md5Hex(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            return hex(digest.digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for (byte b : bytes) sb.append(String.format("%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    /** Returns a cached, initialized spider instance for a registration. */
+    static Spider spider(Context context, String id, String jar, String api, String ext, String siteKey) throws Exception {
+        Spider cached = SPIDERS.get(id);
+        if (cached != null) return cached;
+        synchronized (lock("spider:" + id)) {
+            cached = SPIDERS.get(id);
+            if (cached != null) return cached;
+            if (!isSupportedApi(api)) throw new IllegalArgumentException("不支持的插件接口");
+            DexClassLoader loader = loader(context, jar);
+            Spider spider;
+            try {
+                spider = (Spider) loader.loadClass("com.github.catvod.spider." + api.substring(4)).getDeclaredConstructor().newInstance();
+            } catch (ClassNotFoundException e) {
+                throw new IllegalStateException("插件中没有站点类 " + api);
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof Exception error) throw error;
+                if (cause instanceof Error error) throw error;
+                throw e;
+            }
+            spider.siteKey = siteKey;
+            try {
+                spider.net = new Net(Host.NONE, siteKey);
+            } catch (Throwable ignored) {
+            }
+            try {
+                spider.local = new Local(siteKey);
+            } catch (Throwable ignored) {
+            }
+            spider.init(context, ext == null ? "" : ext);
+            SPIDERS.put(id, spider);
+            return spider;
+        }
+    }
+
+    static void remove(String id) {
+        Spider spider = SPIDERS.remove(id);
+        if (spider != null) {
+            try {
+                spider.destroy();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Dispatches a local /proxy request to whichever loaded spider package handles it. */
+    static Object[] proxy(Map<String, String> params) {
+        for (Method method : PROXIES.values()) {
+            try {
+                Object result = method.invoke(null, params);
+                if (result instanceof Object[] array && array.length > 0) return array;
+            } catch (Throwable ignored) {
+            }
+        }
+        return null;
+    }
+}

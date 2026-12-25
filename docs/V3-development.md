@@ -31,3 +31,5 @@
 
 
 预览版33：导入播放源时，如果输入框里填的是本地文件路径（如 `Download/xxx.json`、`/sdcard/Download/xxx.json` 或 `content://` 地址），会直接尝试读取该文件并按内容识别，不再报“请输入有效的 HTTP、HTTPS 或支持的播放地址”；没有存储权限时提示改用输入框右侧的文件夹按钮选文件。配置全部是 TVBox 插件站点时，导入后的提示会明确说明这些站点依赖 TVBox 插件引擎（JAR/DEX、JS、Python 等），当前版本还不能运行插件。
+
+预览版34：接入 TVBox 爬虫插件引擎（JAR/DEX 类型，即配置顶层 `spider` 指向的伪装成图片的 zip 包）。新增独立 :catvod 基础库（Spider、OkHttp/Net、Json、Bean 等 TVBox/CatVod 公共类）与 :spider-runtime 中的插件加载器：按配置里的 `spider` 地址下载并校验 MD5，缓存到应用私有目录，用 DexClassLoader 加载 `classes.dex`，调用 `com.github.catvod.spider.Init.init`，再实例化 `com.github.catvod.spider.<api>`（如 `csp_Bili`）、传入站点 `ext` 后执行 homeContent / categoryContent / detailContent / searchContent / playerContent。配置中 type 3 且 api 为 `csp_*` 的站点（饭太硬、肥猫等）导入时改为注册到内置引擎进程，不再统一标成“未适配”；目录、分类、详情（线路/剧集）、搜索、播放地址都走现有运行时数据协议，播放地址沿用 preview32 的解析链（parse/jx/url/header、解析接口、网页嗅探、请求头）。内置一个只监听 127.0.0.1 的本地代理（端口 9978 起），处理插件返回的 `/proxy?do=jar&siteKey=...` 地址（直播源/图片/加密流需要）。原文件权限与安全模型保持：只有私有 :catalog 进程会加载插件代码，UI 进程不执行外部代码；插件下载需 HTTPS 或 HTTP 地址且校验失败会拒绝加载。饭太硬配置中带原生保护库（assets/ftyguard_*.so）的插件是否能在手机上正常释放并加载、肥猫插件的实际站点可用性尚未真机验证；仅含 JS（drpy）或 Python 的站点仍需后续阶段。

@@ -38,6 +38,18 @@ final class RuntimeProtocol {
     static JSONObject play(Spider spider,String flag,String id) throws Exception {return parse(spider.playerContent(flag,id,Collections.emptyList()));}
     /** TVBoxOSC playerContent: keep parse/jx/header for the app-side parse chain; only URL shape is validated. */
     static JSONObject player(Spider spider,String flag,String id) throws Exception {return sanitizePlayer(parse(spider.playerContent(flag,id,Collections.emptyList())));}
+    /** TVBox spider playerContent: keep parse/jx/url/header for the app-side parse chain. */
+    static JSONObject playerJar(Spider spider,String flag,String id) throws Exception {
+        JSONObject raw=parse(spider.playerContent(flag,id,Collections.emptyList()));
+        Object url=raw.opt("url");
+        if(url instanceof String){if(((String)url).length()>16384)throw new IllegalArgumentException("player url");}
+        else if(url instanceof JSONArray){
+            JSONArray array=(JSONArray)url;
+            if(array.length()>64)throw new IllegalArgumentException("player url");
+            for(int i=0;i<array.length();i++)if(array.optString(i,"").length()>16384)throw new IllegalArgumentException("player url");
+        }
+        return raw;
+    }
     static JSONObject sanitizePlayer(JSONObject raw) throws JSONException {
         Object url=raw.opt("url");
         if(url instanceof String){

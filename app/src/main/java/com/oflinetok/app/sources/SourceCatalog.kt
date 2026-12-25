@@ -165,6 +165,18 @@ internal object SourceCatalog{
                     .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
                 continue
             }
+            // TVBox spider JAR sites (type 3 / csp_*): run the configuration's spider package in the private engine process.
+            val siteApi=site.optString("api").trim()
+            val siteJar=site.optString("jar").trim().ifBlank{root?.optString("spider").orEmpty().trim()}
+            if(context!=null&&siteApi.startsWith("csp_",true)&&siteJar.isNotBlank()&&siteApi.matches(Regex("csp_[A-Za-z0-9_$]{1,120}"))){
+                val extRaw=site.opt("ext")
+                val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}
+                val entry=pending(title,sid,inferred,"TVBox 插件站源",origin=url).copy(stationKey=stationKey,engine=SourceEngine.Csp)
+                val bound=runCatching{SourceRuntimeClient.registerJar(context,entry,siteJar,siteApi,extValue)}
+                result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,notice=it.localizedMessage?:"插件站源未返回有效目录",url=siteJar.substringBefore(";md5;"))}
+                    .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
             if(engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)){
                 val feed=runCatching{loadNative(title,site,engine,inferred,sid,access)}
                     .getOrElse{pending(title,sid,inferred,"内置影视目录暂不可用，可稍后重新识别。",SourceImportState.Failed,origin=url)}

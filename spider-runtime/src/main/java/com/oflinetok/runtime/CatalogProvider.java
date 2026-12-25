@@ -11,8 +11,17 @@ import com.github.catvod.crawler.Spider;
 /** Private in-app data service. No executable registration or external IPC. */
 public final class CatalogProvider extends ContentProvider {
     private RegistrationStore store;
+    private static volatile CatalogProvider instance;
+    static CatalogProvider instance(){return instance;}
     private final ThreadPoolExecutor executor=new ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4),new ThreadPoolExecutor.AbortPolicy());
-    @Override public boolean onCreate(){store=new RegistrationStore(getContext());return true;}
+    @Override public boolean onCreate(){
+        store=new RegistrationStore(getContext());
+        instance=this;
+        try{com.github.catvod.Runtime.set(getContext());}catch(Throwable ignored){}
+        try{SpiderProxyServer.startOnce(getContext());}catch(Throwable ignored){}
+        return true;
+    }
+    void ensureProxySite(String siteKey){try{store.ensureSite(getContext(),siteKey);}catch(Throwable ignored){}}
     private static Bundle failure(String message){Bundle b=new Bundle();b.putString("error",message);return b;}
     private static Bundle json(String id,JSONObject result){
         String raw=result.toString();
@@ -33,17 +42,21 @@ public final class CatalogProvider extends ContentProvider {
         }catch(TimeoutException e){if(task!=null)task.cancel(true);return failure("引擎请求超时");}
         catch(InterruptedException e){if(task!=null)task.cancel(true);Thread.currentThread().interrupt();return failure("请求取消");}
         catch(RejectedExecutionException e){return failure("运行引擎繁忙");}
-        catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof LinkageError||cause instanceof ClassNotFoundException)return failure("该站源协议暂不兼容");return failure("内置引擎未收到可用目录或播放地址");}
+        catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof LinkageError||cause instanceof ClassNotFoundException)return failure("该站源协议暂不兼容");if(cause instanceof IllegalStateException||cause instanceof IllegalArgumentException){String m=cause.getMessage();if(m!=null&&!m.isEmpty()&&m.length()<=160)return failure(m);}return failure("内置引擎未收到可用目录或播放地址");}
     }
     private static boolean hasHeaders(JSONObject row,String key){String value=row.optString(key,"").trim();return !value.isEmpty()&&!"{}".equals(value)&&!"null".equals(value);}
     private Bundle execute(String method,Bundle b) throws Exception{
         String id=string(b,"id",64);
         if("register".equals(method)){
-            id=store.register(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"endpoint",8192),string(b,"extend",16000));
+            if("jar".equals(b.getString("kind","http"))){
+                id=store.registerJar(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"jar",8192),string(b,"api",128),string(b,"extend",65536));
+            }else{
+                id=store.register(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"endpoint",8192),string(b,"extend",16000));
+            }
         }
         if("remove".equals(method)){store.remove(id);return new Bundle();}
         if(!java.util.Arrays.asList("register","catalog","detail","play","player").contains(method))return failure("未知方法");
-        try(Spider spider=store.open(id)){
+        try(Spider spider=store.open(getContext(),id)){
             JSONObject result;
             switch(method){
                 case "register": result=RuntimeProtocol.catalog(spider,1,"","");break;
@@ -54,7 +67,9 @@ public final class CatalogProvider extends ContentProvider {
                     if(result.optInt("parse",-1)!=0||result.optInt("jx",0)!=0||hasHeaders(result,"header")||hasHeaders(result,"headers"))return failure("该线路不是直接媒体或需要额外授权参数");
                     result=new JSONObject().put("parse",0).put("url",RegistrationStore.https(result.optString("url")));break;
                 case "player":{
-                    result=RuntimeProtocol.player(spider,string(b,"flag",256),RegistrationStore.required(string(b,"remoteId",8192),8192));break;
+                    String flag=string(b,"flag",256),remote=RegistrationStore.required(string(b,"remoteId",8192),8192);
+                    result=store.isJar(id)?RuntimeProtocol.playerJar(spider,flag,remote):RuntimeProtocol.player(spider,flag,remote);
+                    break;
                 }
                 default: return failure("未知方法");
             }

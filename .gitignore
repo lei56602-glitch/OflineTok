@@ -11,3 +11,5 @@
 .cxx/
 *.keystore
 *.jks
+/catvod/build/
+/spider-runtime/build/

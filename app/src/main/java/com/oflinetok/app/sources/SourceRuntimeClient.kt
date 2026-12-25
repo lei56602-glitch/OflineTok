@@ -31,6 +31,20 @@ internal object SourceRuntimeClient {
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
         return result
     }
+    /** Registers a TVBox spider JAR site (type 3 / csp_*): "url;md5;hash". */
+    fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
+        val parts=jar.trim().split(";md5;",limit=2)
+        val url=SourceAddress.parse(parts.getOrNull(0).orEmpty())?.toString()?:error("spider 插件地址无效")
+        val md5=parts.getOrNull(1)?.trim()?.lowercase().orEmpty().takeIf{it.matches(Regex("[a-f0-9]{32}"))}.orEmpty()
+        val spec=if(md5.isEmpty())url else "$url;md5;$md5"
+        val (id,json)=invoke(context,"register",Bundle().apply{
+            putString("kind","jar");putString("origin",old.origin.ifBlank{"config"});putString("key",old.stationKey);putString("name",old.name.take(256))
+            putString("jar",spec);putString("api",api);putString("extend",extend)
+        })
+        val result=SourceRuntimeCodec.catalog(old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Csp,url="",cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
+        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
+        return result
+    }
     fun refresh(context:Context,source:MediaSource):MediaSource{
         require(source.runtimeVersion==2&&source.runtimeId.isNotBlank()){"请重新识别该源的原始配置"}
         val result=page(context,source,1,"","")
