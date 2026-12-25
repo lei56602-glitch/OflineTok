@@ -3,6 +3,7 @@ package com.oflinetok.app.sources
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.view.LayoutInflater
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import android.content.res.Configuration
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -211,18 +213,24 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     val context=LocalContext.current
     val access by produceState<SourceAccess?>(null,row.sourceId){value=withContext(Dispatchers.IO){SourceAccessStore(context).get(row.sourceId)}}
     val sourceAccess=access
+    val source by produceState<MediaSource?>(null,row.sourceId){value=withContext(Dispatchers.IO){runCatching{SourceCatalog.restore(context).firstOrNull{it.id==row.sourceId}}.getOrNull()}}
     if(sourceAccess==null){Box(modifier,contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)};return}
-    val runtimeLine=line.url.startsWith(SourceRuntimeCodec.PREFIX)
-    val resolved by key(line.url,sourceAccess){produceState<Result<String>?>(null,line.url,sourceAccess){
-        value=withContext(Dispatchers.IO){runCatching{
-            if(runtimeLine)SourceRuntimeClient.play(context,line.url)
-            else if(line.url.startsWith("xtream-item://"))XtreamCatalog.playback(line.url,sourceAccess)else line.url
-        }}
+    val resolved by key(line.url,sourceAccess,source){produceState<Result<ResolvedStream>?>(null,line.url,sourceAccess,source){
+        value=withContext(Dispatchers.IO){runCatching{SourcePlayResolver.resolve(context,source,line,sourceAccess)}}
     }}
     val result=resolved
-    if(result==null){Box(modifier,contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)};return}
-    val playUrl=result.getOrNull()
-    if(playUrl==null){Box(modifier,contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){Text(if(runtimeLine)result.exceptionOrNull()?.message?:"引擎未返回可播放地址" else "授权参数缺失，请返回编辑播放源",color=Color.White);TextButton(onClick=onRetryLine){Text("更换线路")}}};return}
+    if(result==null){Box(modifier,contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator(color=MediaAccent);Spacer(Modifier.height(8.dp));Text("正在解析播放地址…",color=Color(0xFFCDD7DF),style=MaterialTheme.typography.labelMedium)}};return}
+    val stream=result.getOrNull()
+    if(stream==null){Box(modifier.background(Color.Black),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(8.dp)){
+        Text("无法播放",color=Color.White)
+        Text(result.exceptionOrNull()?.message?:"解析播放地址失败",color=Color(0xFFCDD7DF),style=MaterialTheme.typography.labelMedium,textAlign=TextAlign.Center,modifier=Modifier.padding(horizontal=24.dp))
+        Row(verticalAlignment=Alignment.CenterVertically){
+            Button(onClick=onRetryLine){Text("切换线路")}
+            if(SourceCatalog.allowed(line.url))TextButton(onClick={runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(line.url)))}.onFailure{}}){Text("浏览器打开")}
+        }
+    }};return}
+    val playUrl=stream.url
+    val playerHeaders=TvBoxPlay.mergeHeaders(sourceAccess.headers(playUrl),stream.headers)
     val live=row.item.kind==SourceKind.Live
     val resumeKey=row.key+":"+episode.title
     val playbackChoice=rememberNetworkPlaybackChoice(row.sourceId,"network:"+row.key+":"+episode.title)
@@ -231,7 +239,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     var autoFallback by remember(line.url,profile.engine,requestedMode){mutableStateOf(false)}
     val u=Uri.parse(playUrl)
     val smb=u.scheme=="smb"
-    val needsScopedEngine=smb||line.url.startsWith("xtream-item://")||sourceAccess.headers(playUrl).isNotEmpty()
+    val needsScopedEngine=smb||line.url.startsWith("xtream-item://")
     val autoCompat=u.scheme in setOf("rtsp","rtsps","rtmp","rtmps","udp","rtp","srt")||u.lastPathSegment.orEmpty().substringAfterLast('.').lowercase() in COMPAT_FIRST
     val compat=if(needsScopedEngine)false else if(u.scheme in setOf("rtmp","rtmps","udp","rtp","srt"))true else profile.usesVlc(autoCompat,autoFallback)
     var playing by remember(line.url){mutableStateOf(true)}
@@ -251,8 +259,8 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     var restartAt by remember(line.url){mutableLongStateOf(position)}
     val resume=if(live)0L else maxOf(restartAt,position).coerceAtLeast(0)
     val endCallback by rememberUpdatedState(onEnd)
-    val exo=remember(playUrl,sourceAccess,compat,requestedMode,profile.engine,profile.render){if(!compat){
-        val client=SourceHttp.client(sourceAccess,followRedirects=!line.url.startsWith("xtream-item://"))
+    val exo=remember(playUrl,stream.headers,compat,requestedMode,profile.engine,profile.render){if(!compat){
+        val client=SourceHttp.client(sourceAccess,followRedirects=!line.url.startsWith("xtream-item://"),extraHeaders=stream.headers,extraOrigin=SourceAddress.origin(playUrl))
         val dataFactory:DataSource.Factory=if(smb)DataSource.Factory{SmbMediaDataSource(sourceAccess)}else DefaultDataSource.Factory(context,OkHttpDataSource.Factory(client))
         ExoPlayer.Builder(context,networkRenderers(context,requestedMode)).setMediaSourceFactory(DefaultMediaSourceFactory(dataFactory)).build().apply{
         val u=Uri.parse(playUrl)
@@ -262,8 +270,8 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
         if(path.endsWith(".mpd"))item.setMimeType(MimeTypes.APPLICATION_MPD)
         setMediaItem(item.build(),resume);prepare();playWhenReady=playing
     }}else null}
-    val vlc=remember(playUrl,compat,requestedMode,profile.engine,profile.render){if(compat)runCatching{
-        VlcPlayback(context,Uri.parse(playUrl),loop=false,decodeMode=if(requestedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software)
+    val vlc=remember(playUrl,playerHeaders,compat,requestedMode,profile.engine,profile.render){if(compat)runCatching{
+        VlcPlayback(context,Uri.parse(playUrl),loop=false,decodeMode=if(requestedMode==DecodeMode.Hardware)DecodeMode.Hardware else DecodeMode.Software,headers=playerHeaders)
             .apply{resumeFrom(resume)}
     }.getOrNull()else null}
     val timeline=remember(exo,vlc){vlc?:exo?.let{ExoTimeline(it)}}
