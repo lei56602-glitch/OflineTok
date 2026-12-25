@@ -37,6 +37,30 @@ class SourceBrowsePolicyTest {
         assertEquals(1,SourceBrowsePolicy.nextLineIndex("常用",episode))
         assertEquals(0,SourceBrowsePolicy.nextLineIndex("已失效",episode))
     }
+    @Test fun episodeMergeRetainsProviderAlternatives(){
+        val episodes=listOf(
+            SourceEpisode("第1集",listOf(SourceLine("主线","https://example.invalid/1.m3u8"))),
+            SourceEpisode("第1集",listOf(SourceLine("备线","https://example.invalid/1b.m3u8"))),
+            SourceEpisode("第1集",listOf(SourceLine("主线","https://example.invalid/1.m3u8"))),
+            SourceEpisode("第2集",listOf(SourceLine("主线","https://example.invalid/2.m3u8")))
+        )
+        val merged=SourceBrowsePolicy.mergeEpisodeLines(episodes)
+        assertEquals(2,merged.size)
+        assertEquals("第1集",merged[0].title)
+        assertEquals(listOf("主线","备线"),merged[0].lines.map{it.name})
+        assertEquals(1,SourceBrowsePolicy.nextLineIndex("备线",merged[0]))
+        assertEquals("第2集",merged[1].title)
+    }
+    @Test fun autoplaySkipsEmptyAndBrowserOnlyEpisodes(){
+        val episodes=listOf(
+            SourceEpisode("第1集",listOf(SourceLine("主线","https://example.invalid/1.m3u8"))),
+            SourceEpisode("第2集",emptyList()),
+            SourceEpisode("第3集",listOf(SourceLine("网页","https://example.invalid/watch/3",external=true))),
+            SourceEpisode("第4集",listOf(SourceLine("直链","https://example.invalid/4.m3u8")))
+        )
+        assertEquals(3,SourceBrowsePolicy.nextPlayableEpisodeIndex(0,episodes)?:-1)
+        assertNull(SourceBrowsePolicy.nextPlayableEpisodeIndex(3,episodes))
+    }
     @Test fun metadataDoesNotInventScore(){
         val meta=SourceMetadata.parse(JSONObject().put("vod_year","2026").put("vod_score","0").put("vod_actor","示例演员"))
         assertEquals("2026",meta.year);assertEquals("",meta.score);assertEquals("示例演员",meta.actors)
