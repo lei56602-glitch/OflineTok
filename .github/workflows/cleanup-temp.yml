@@ -1,0 +1,21 @@
+name: Cleanup temp patch files
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup-temp.yml
+permissions:
+  contents: write
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Remove temporary patch files
+        run: |
+          git config user.name "oflinetok-bot"
+          git config user.email "oflinetok-bot@users.noreply.github.com"
+          git rm -q --ignore-unmatch .github/p33.patch .github/p33b.patch .github/workflows/apply-p33.yml .github/workflows/apply-p33b.yml .github/workflows/apply-p33b-fix.yml .github/workflows/cleanup-temp.yml
+          git commit -m "chore: remove temporary patch files"
+          git push origin HEAD:main
