@@ -372,7 +372,7 @@ internal object SourceCatalog{
         val first=episodes.firstOrNull()?.lines?.firstOrNull()?.url.orEmpty()
         val cover=data.optString("cdncover").ifBlank{data.optString("cover")}
         return item.copy(title=data.optString("title").ifBlank{item.title},cover=SourceArtwork.resolve(response.url,cover).ifBlank{item.cover},
-            description=data.optString("description").ifBlank{item.description},episodes=episodes.distinctBy{it.title},
+            description=data.optString("description").ifBlank{item.description},episodes=SourceBrowsePolicy.mergeEpisodeLines(episodes),
             externalUrl=first.ifBlank{item.externalUrl.takeIf{allowed(it)}.orEmpty()},
             metadata=SourceMetadata(year=data.optString("pubdate"),area=stringList(data.opt("area")),genre=stringList(data.opt("moviecategory")),
                 director=stringList(data.opt("director")),actors=stringList(data.opt("actor")),score=data.optString("score")).merge(item.metadata))
