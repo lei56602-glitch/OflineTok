@@ -115,7 +115,7 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
         Box(Modifier.align(Alignment.TopStart).width(w).height(h).background(Color.Black)){
             if(episode!=null&&line!=null&&!line.external)key(row.key,episodeIndex,line.url){
                 NetworkVideo(row,episode,line,history,Modifier.fillMaxSize(),
-                    onEnd={if(episodeIndex<episodes.lastIndex)pickEpisode(episodeIndex+1)},
+                    onEnd={SourceBrowsePolicy.nextPlayableEpisodeIndex(episodeIndex,episodes)?.let{pickEpisode(it)}},
                     onRetryLine={if(lineIndex<episode.lines.lastIndex){lineIndex++;controls=true;interaction++}},
                     onToggleLandscape=::toggleFullscreen,landscape=fullscreen,controlsVisible=controls,
                     onToggleControls={controls=!controls;interaction++},onInteraction={interaction++},onHoldControls={hold=it;interaction++},embedded=!fullscreen)
