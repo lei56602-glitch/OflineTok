@@ -23,8 +23,8 @@ android {
         applicationId = "com.oflinetok.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
-        versionName = "3.0-preview29"
+        versionCode = 46
+        versionName = "3.0-preview30"
         buildConfigField("String", "COVER_AES_KEY", buildStringLiteral(coverConfig("cover.aes.key")))
         buildConfigField("String", "COVER_AES_IV", buildStringLiteral(coverConfig("cover.aes.iv")))
         buildConfigField("String", "COVER_AES_SALT", buildStringLiteral(coverConfig("cover.aes.salt")))
@@ -100,6 +100,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-rtsp:1.7.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.7.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.jsoup:jsoup:1.18.3")
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
     // Explicit silent SLF4J binding required by jcifs-ng and R8; never log server credentials.
     implementation("org.slf4j:slf4j-nop:1.7.36")

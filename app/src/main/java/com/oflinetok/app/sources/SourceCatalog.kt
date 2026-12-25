@@ -20,7 +20,7 @@ internal enum class SourceKind(val label:String){
             }
     }
 }
-internal data class SourceLine(val name:String,val url:String)
+internal data class SourceLine(val name:String,val url:String,val external:Boolean=false)
 internal data class SourceEpisode(val title:String,val lines:List<SourceLine>)
 internal data class SourceMedia(val id:String,val title:String,val cover:String="",val category:String="",val description:String="",val kind:SourceKind,
     val episodes:List<SourceEpisode>,val remoteId:String="",val channelId:String="",val externalUrl:String="",val metadata:SourceMetadata=SourceMetadata())
@@ -47,7 +47,7 @@ internal object SourceCatalog{
         SourcePayload.decode(SourcePayload.readBytes(input,maxBytes),maxBytes,access.key,access.algorithm,access.iv)
     fun readFile(context:Context,uri:Uri,access:SourceAccess=SourceAccess())=read(requireNotNull(context.contentResolver.openInputStream(uri)),access=access)
     private data class Response(val url:String,val text:String,val type:String)
-    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess()):Response{
+    private fun fetch(initial:String,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess(),referer:String="",timeoutMs:Int=12000):Response{
         var address=SourceAddress.request(initial)?:error("请输入有效的 HTTP 或 HTTPS 地址")
         val visited=hashSetOf<String>()
         repeat(5){hop->
@@ -55,9 +55,10 @@ internal object SourceCatalog{
             val conn=URL(address).openConnection() as HttpURLConnection
             try{
                 conn.instanceFollowRedirects=false
-                conn.connectTimeout=12000;conn.readTimeout=18000
+                conn.connectTimeout=timeoutMs.coerceIn(1000,12000);conn.readTimeout=(timeoutMs*1.5).toInt().coerceIn(1500,18000)
                 conn.setRequestProperty("Accept","application/json, application/vnd.apple.mpegurl, audio/x-mpegurl, text/plain, */*")
-                conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0")
+                conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0 (TVBox-compatible)")
+                if(referer.isNotBlank())conn.setRequestProperty("Referer",referer)
                 access.headers(address).forEach{(key,value)->conn.setRequestProperty(key,value)}
                 val code=conn.responseCode
                 if(code in setOf(301,302,303,307,308)){
@@ -157,6 +158,12 @@ internal object SourceCatalog{
                 result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,notice=it.localizedMessage?:"Type 4 接口未返回有效目录",url=api)})
                 continue
             }
+            if(engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)){
+                val feed=runCatching{loadNative(title,site,engine,inferred,sid,access)}
+                    .getOrElse{pending(title,sid,inferred,"内置影视目录暂不可用，可稍后重新识别。",SourceImportState.Failed,origin=url)}
+                result.add(feed.copy(origin=url,stationKey=stationKey,engine=engine))
+                continue
+            }
             if(endpoint==null){
                 result.add(pending(title,sid,inferred,"${engine.label}：当前内置引擎不支持此执行型插件；可连接站源明确提供的授权数据接口。",origin=url).copy(stationKey=stationKey,engine=engine))
             }else{
@@ -201,6 +208,180 @@ internal object SourceCatalog{
         require(result.isNotEmpty()){"配置没有有效的站点或直播列表"}
         return result
     }
+    private fun nativeCategories(engine:SourceEngine)=when(engine){
+        SourceEngine.NativeDouban->linkedMapOf("热门电影" to "movie|热门","高分电影" to "movie|豆瓣高分","热播剧集" to "tv|热门","热播综艺" to "tv|综艺","动漫" to "tv|日本动画","纪录片" to "movie|纪录片")
+        SourceEngine.Native360,SourceEngine.NativeBili->linkedMapOf("电影" to "1","电视剧" to "2","综艺" to "3","动漫" to "4")
+        else->emptyMap()
+    }
+    private fun nativeItem(id:String,title:String,cover:String="",kind:SourceKind,category:String,description:String="",external:String="",meta:SourceMetadata=SourceMetadata())=
+        SourceMedia(id,title,cover,category,description,kind,emptyList(),remoteId=id,externalUrl=external,metadata=meta)
+    private fun loadNative(name:String,site:JSONObject,engine:SourceEngine,kind:SourceKind,id:String,access:SourceAccess):MediaSource{
+        val categories=nativeCategories(engine)
+        if(engine==SourceEngine.NativeHtml){
+            val ext=site.optJSONObject("ext")
+            val base=site.optString("ext").takeIf(::allowed)
+                ?:listOf("siteUrl","site_url","url","api").firstNotNullOfOrNull{k->ext?.optString(k)?.takeIf(::allowed)}
+                ?:error("该站源没有公开网页地址")
+            val response=fetch(base,access=access,timeoutMs=5000)
+            val doc=org.jsoup.Jsoup.parse(response.text,response.url)
+            val rows=doc.select(".module-item,.myui-vodlist__box,.stui-vodlist__box,.vodlist_box,.bt_img li,.video-item,article").take(300)
+            val candidates=if(rows.isEmpty())doc.select("a[href]").take(600)else rows
+            val items=candidates.mapIndexedNotNull{index,element->
+                val anchor=if(element.tagName()=="a")element else element.selectFirst("a[href]")?:return@mapIndexedNotNull null
+                val address=SourceAddress.resolve(response.url,anchor.attr("href"))?.toString().orEmpty()
+                if(address.isBlank()||address==response.url||direct(address))return@mapIndexedNotNull null
+                val image=element.selectFirst("img")
+                val cover=image?.let{img->listOf("data-original","data-src","data-lazy-src","src").firstNotNullOfOrNull{k->img.attr(k).takeIf{it.isNotBlank()}}}.orEmpty()
+                val title=listOf(anchor.attr("title"),image?.attr("alt").orEmpty(),element.selectFirst(".module-poster-item-title,.title,.name,h3")?.text().orEmpty(),anchor.text())
+                    .firstOrNull{it.isNotBlank()}?.trim()?.take(240).orEmpty()
+                if(title.isBlank()||cover.isBlank())return@mapIndexedNotNull null
+                nativeItem("html:$index",title,SourceArtwork.resolve(response.url,cover),kind,"影视",external=address)
+            }.distinctBy{it.externalUrl}
+            require(items.isNotEmpty()){"网页中没有可用的海报和影视条目"}
+            return MediaSource(id,name,base,kind,items,cms=true,categories=emptyMap())
+        }
+        val first=nativePage(MediaSource(id,name,"",kind,emptyList(),cms=true,categories=categories,engine=engine),1,"","",access)
+        require(first.items.isNotEmpty()){"公开目录没有返回影视项目"}
+        return first.copy(name=name,engine=engine,cms=true)
+    }
+    private fun nativePage(source:MediaSource,page:Int,group:String,query:String,access:SourceAccess):MediaSource{
+        val engine=source.engine
+        val items=when(engine){
+            SourceEngine.NativeDouban->{
+                val raw=source.categories[group].orEmpty().split("|",limit=2)
+                val type=raw.getOrNull(0).takeIf{it in setOf("movie","tv")}?:if(source.kind==SourceKind.Drama)"tv" else "movie"
+                val tag=raw.getOrNull(1).orEmpty().ifBlank{"热门"}
+                if(query.isNotBlank()){
+                    val searchUrl=Uri.parse("https://movie.douban.com/j/subject_suggest").buildUpon().appendQueryParameter("q",query).build().toString()
+                    val response=fetch(searchUrl,access=access,referer="https://movie.douban.com/",timeoutMs=7000)
+                    val rows=org.json.JSONTokener(response.text).nextValue() as? JSONArray?:JSONArray()
+                    return source.copy(items=(0 until minOf(rows.length(),60)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
+                        val id=o.optString("id").trim();val title=o.optString("title").trim()
+                        if(id.isBlank()||title.isBlank())null else nativeItem("douban:$id",title,
+                            SourceArtwork.resolve(response.url,o.optString("img").ifBlank{o.optString("cover")}),
+                            if(type=="tv")SourceImportRules.categoryKind(group)else SourceKind.Film,group.ifBlank{"影视"},
+                            external="https://movie.douban.com/subject/$id/",meta=SourceMetadata(year=o.optString("year")))
+                    }},page=page,pageCount=page,cms=true)
+                }
+                val url=Uri.parse("https://movie.douban.com/j/search_subjects").buildUpon()
+                    .appendQueryParameter("type",type).appendQueryParameter("tag",tag).appendQueryParameter("sort","recommend")
+                    .appendQueryParameter("page_limit","20").appendQueryParameter("page_start",((page-1).coerceAtLeast(0)*20).toString())
+                    .apply{if(query.isNotBlank())appendQueryParameter("q",query)}.build().toString()
+                val response=fetch(url,access=access,referer="https://movie.douban.com/",timeoutMs=7000)
+                val rows=JSONObject(response.text).optJSONArray("subjects")?:JSONArray()
+                (0 until minOf(rows.length(),100)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
+                    val id=o.optString("id").trim();val title=o.optString("title").trim()
+                    if(id.isBlank()||title.isBlank())null else{
+                        val cover=SourceArtwork.resolve(response.url,o.optString("cover").ifBlank{o.optString("url")})
+                        val category=group.ifBlank{if(type=="tv")"剧集" else "电影"}
+                        nativeItem("douban:$id",title,cover,if(type=="tv")SourceImportRules.categoryKind(category)else SourceKind.Film,category,
+                            external="https://movie.douban.com/subject/$id/",meta=SourceMetadata(score=o.optString("rate")))
+                    }
+                }}
+            }
+            SourceEngine.Native360->{
+                val type=source.categories[group]?.toIntOrNull()?.takeIf{it in 1..4}?:1
+                val url=Uri.parse("https://api.web.360kan.com/v1/filter/list").buildUpon()
+                    .appendQueryParameter("catid",type.toString()).appendQueryParameter("rank","rankhot")
+                    .appendQueryParameter("cat","").appendQueryParameter("area","").appendQueryParameter("year","")
+                    .appendQueryParameter("pageno",page.toString()).appendQueryParameter("size","24")
+                    .apply{if(query.isNotBlank())appendQueryParameter("keyword",query)}.build().toString()
+                val response=fetch(url,access=access,referer="https://www.360kan.com/",timeoutMs=7000)
+                val data=JSONObject(response.text).optJSONObject("data")?:JSONObject()
+                val rows=data.optJSONArray("movies")?:JSONArray()
+                (0 until minOf(rows.length(),100)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
+                    val id=o.optString("id").trim();val title=o.optString("title").trim()
+                    if(id.isBlank()||title.isBlank())null else{
+                        val category=group.ifBlank{when(type){2->"电视剧";3->"综艺";4->"动漫";else->"电影"}}
+                        val poster=o.optString("cdncover").ifBlank{o.optString("cover")}
+                        val platform=o.optJSONObject("playlinks")?.keys()?.asSequence()
+                            ?.mapNotNull{k->o.optJSONObject("playlinks")?.optString(k)?.takeIf{allowed(it)}}?.firstOrNull().orEmpty()
+                        nativeItem("360:$type:$id",title,SourceArtwork.resolve(response.url,poster),
+                            if(type==2)SourceImportRules.categoryKind(category)else SourceKind.Film,category,o.optString("description"),platform,
+                            SourceMetadata(year=o.optString("pubdate"),area=stringList(o.opt("area")),genre=stringList(o.opt("moviecategory")),
+                                director=stringList(o.opt("director")),actors=stringList(o.opt("actor")),score=o.optString("score")))
+                    }
+                }}
+            }
+            SourceEngine.NativeBili->{
+                val type=source.categories[group]?.toIntOrNull()?.takeIf{it in 1..4}?:1
+                val keyword=query.ifBlank{when(type){2->"电视剧";3->"综艺";4->"动漫";else->"电影"}}
+                val url=Uri.parse("https://api.bilibili.com/x/web-interface/search/type").buildUpon()
+                    .appendQueryParameter("search_type","video").appendQueryParameter("keyword",keyword).appendQueryParameter("page",page.toString()).build().toString()
+                val response=fetch(url,access=access,referer="https://www.bilibili.com/",timeoutMs=7000)
+                val data=JSONObject(response.text).optJSONObject("data")?:JSONObject()
+                val rows=data.optJSONArray("result")?:JSONArray()
+                (0 until minOf(rows.length(),100)).mapNotNull{i->rows.optJSONObject(i)?.let{o->
+                    val bvid=o.optString("bvid").trim()
+                    val title=android.text.Html.fromHtml(o.optString("title"),android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+                    if(bvid.isBlank()||title.isBlank())null else nativeItem("bili:$bvid",title,SourceArtwork.resolve(response.url,o.optString("pic")),
+                        SourceKind.Film,group.ifBlank{"视频"},o.optString("description"),"https://www.bilibili.com/video/$bvid/")
+                }}
+            }
+            else->source.items
+        }
+        return source.copy(items=items,page=page.coerceAtLeast(1),pageCount=page+if(items.size>=20)1 else 0,
+            categoryNames=source.categories.keys.toList(),cms=true)
+    }
+    private fun stringList(value:Any?):String=when(value){
+        is JSONArray->(0 until value.length()).mapNotNull{value.opt(it)?.toString()?.takeIf{v->v.isNotBlank()&&v!="null"}}.distinct().joinToString("、")
+        is String->value.replace(Regex("[,，/|]+"),"、").trim()
+        else->""
+    }
+    private fun nativeDetail(source:MediaSource,item:SourceMedia,access:SourceAccess):SourceMedia{
+        if(source.engine==SourceEngine.NativeHtml||source.engine==SourceEngine.NativeBili)return item.copy(externalUrl=item.externalUrl.takeIf{allowed(it)}.orEmpty())
+        if(source.engine==SourceEngine.NativeDouban){
+            val id=item.remoteId.removePrefix("douban:")
+            require(id.matches(Regex("[0-9]{1,24}"))){"豆瓣影片编号无效"}
+            val response=fetch("https://m.douban.com/rexxar/api/v2/movie/$id",access=access,referer="https://m.douban.com/movie/subject/$id/",timeoutMs=7000)
+            val obj=JSONObject(response.text)
+            val image=obj.optJSONObject("pic")?.let{it.optString("normal").ifBlank{it.optString("large")}}.orEmpty()
+            val rating=obj.optJSONObject("rating")?.optString("value").orEmpty()
+            val trailers=mutableListOf<SourceLine>()
+            val videos=obj.optJSONArray("trailers")?:JSONArray()
+            for(i in 0 until minOf(videos.length(),10)){
+                val row=videos.optJSONObject(i)?:continue
+                val address=SourceAddress.request(row.optString("video_url")).orEmpty()
+                if(address.isNotBlank()&&direct(address))trailers.add(SourceLine(row.optString("title").ifBlank{"预告片"},address))
+            }
+            return item.copy(cover=SourceArtwork.resolve(response.url,image).ifBlank{item.cover},
+                description=obj.optString("intro").ifBlank{item.description},
+                episodes=trailers.takeIf{it.isNotEmpty()}?.let{listOf(SourceEpisode("预告片",it))}.orEmpty(),
+                externalUrl="https://movie.douban.com/subject/$id/",
+                metadata=SourceMetadata(year=obj.optString("year"),area=stringList(obj.optJSONArray("countries")),genre=stringList(obj.optJSONArray("genres")),
+                    director=jsonPeople(obj.optJSONArray("directors")),actors=jsonPeople(obj.optJSONArray("actors")),score=rating).merge(item.metadata))
+        }
+        val parts=item.remoteId.split(":",limit=3)
+        val type=parts.getOrNull(1)?.toIntOrNull()?.takeIf{it in 1..4}?:1
+        val id=parts.getOrNull(2)?.takeIf{it.matches(Regex("[A-Za-z0-9_-]{1,128}"))}?:error("360 影视编号无效")
+        val url=Uri.parse("https://api.web.360kan.com/v1/detail").buildUpon().appendQueryParameter("cat",type.toString()).appendQueryParameter("id",id).build().toString()
+        val response=fetch(url,access=access,referer="https://www.360kan.com/",timeoutMs=7000)
+        val data=JSONObject(response.text).optJSONObject("data")?:JSONObject()
+        val episodes=mutableListOf<SourceEpisode>()
+        val groups=data.optJSONObject("allepidetail")
+        groups?.keys()?.asSequence()?.take(20)?.forEach{platform->
+            val rows=groups.optJSONArray(platform)?:return@forEach
+            for(i in 0 until minOf(rows.length(),500)){
+                val row=rows.optJSONObject(i)?:continue
+                val address=SourceAddress.request(row.optString("url")).orEmpty()
+                if(address.isBlank())continue
+                val title=row.optString("playlink_num").ifBlank{row.optString("title")}.ifBlank{"第 "+(i+1)+" 集"}
+                episodes.add(SourceEpisode(title,listOf(SourceLine(platform,address,external=!direct(address)))))
+            }
+        }
+        val first=episodes.firstOrNull()?.lines?.firstOrNull()?.url.orEmpty()
+        val cover=data.optString("cdncover").ifBlank{data.optString("cover")}
+        return item.copy(title=data.optString("title").ifBlank{item.title},cover=SourceArtwork.resolve(response.url,cover).ifBlank{item.cover},
+            description=data.optString("description").ifBlank{item.description},episodes=episodes.distinctBy{it.title},
+            externalUrl=first.ifBlank{item.externalUrl.takeIf{allowed(it)}.orEmpty()},
+            metadata=SourceMetadata(year=data.optString("pubdate"),area=stringList(data.opt("area")),genre=stringList(data.opt("moviecategory")),
+                director=stringList(data.opt("director")),actors=stringList(data.opt("actor")),score=data.optString("score")).merge(item.metadata))
+    }
+    private fun jsonPeople(array:JSONArray?):String=if(array==null)"" else (0 until minOf(array.length(),30)).mapNotNull{i->
+        val row=array.optJSONObject(i)
+        (row?.optString("name")?:array.optString(i)).takeIf{it.isNotBlank()&&it!="null"}
+    }.distinct().joinToString("、")
+
     private fun pending(name:String,id:String,kind:SourceKind,notice:String,state:SourceImportState=SourceImportState.Unsupported,address:String="",origin:String=""):MediaSource=
         MediaSource(id,name,address,kind,listOf(SourceMedia("pending",name,category=if(state==SourceImportState.Failed)"接口不可用"else"待适配",description=notice,kind=kind,episodes=emptyList())),state=state,notice=notice,origin=origin)
 
@@ -310,6 +491,8 @@ internal object SourceCatalog{
     }
     fun page(source:MediaSource,page:Int,group:String="",query:String="",access:SourceAccess=SourceAccess(),context:Context?=null):MediaSource{
         if(source.runtimeId.isNotBlank())return SourceRuntimeClient.page(requireNotNull(context),source,page,group,query)
+        if(source.engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeBili))return nativePage(source,page,group,query,access)
+        if(source.engine==SourceEngine.NativeHtml)return source.copy(page=page,pageCount=page,items=if(page==1)source.items else emptyList())
         require(source.cms&&allowed(source.url))
         val category=source.categories[group]
         val response=fetch(cmsUrl(source.url,"list",page,category,query=query),access=access)
@@ -634,6 +817,8 @@ internal object SourceCatalog{
     }
     fun detail(source:MediaSource,item:SourceMedia,access:SourceAccess=SourceAccess(),context:Context?=null):SourceMedia{
         if(source.runtimeId.isNotBlank())return SourceRuntimeClient.detail(requireNotNull(context),source,item)
+        if(source.engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeBili,SourceEngine.NativeHtml))
+            return nativeDetail(source,item,access)
         if(item.episodes.isNotEmpty())return item
         if(access.protocol==LibraryProtocol.Xtream.name&&item.remoteId.startsWith("series:")){
             val client=SourceHttp.client(access,followRedirects=false,metadata=true)
@@ -653,7 +838,7 @@ internal object SourceCatalog{
         val array=JSONArray()
         sources.forEach{s->array.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url).put("kind",s.kind?.name?:"").put("epg",s.epg).put("cms",s.cms).put("page",s.page).put("pageCount",s.pageCount).put("categories",JSONObject(s.categories)).put("categoryNames",JSONArray(s.categoryNames)).put("state",s.state.name).put("notice",s.notice).put("origin",s.origin).put("stationKey",s.stationKey).put("engine",s.engine.name).put("runtimeId",s.runtimeId).put("runtimeVersion",s.runtimeVersion).put("items",JSONArray().apply{
             s.items.forEach{i->put(JSONObject().put("id",i.id).put("title",i.title).put("cover",i.cover).put("category",i.category).put("description",i.description).put("kind",i.kind.name).put("remoteId",i.remoteId).put("channelId",i.channelId).put("externalUrl",i.externalUrl).put("metadata",i.metadata.json()).put("episodes",JSONArray().apply{
-                i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url))}}))}
+                i.episodes.forEach{e->put(JSONObject().put("title",e.title).put("lines",JSONArray().apply{e.lines.forEach{l->put(JSONObject().put("name",l.name).put("url",l.url).put("external",l.external))}}))}
             }))}
         }))}
         val file=java.io.File(context.filesDir,"media_sources.json")
@@ -667,7 +852,7 @@ internal object SourceCatalog{
                 val i=items.getJSONObject(j);val eps=i.getJSONArray("episodes")
                 SourceMedia(i.getString("id"),i.getString("title"),i.optString("cover"),i.optString("category"),i.optString("description"),SourceKind.parse(i.optString("kind"))?:SourceKind.Video,(0 until eps.length()).map{k->
                     val e=eps.getJSONObject(k);val ls=e.getJSONArray("lines")
-                    SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"))})
+                    SourceEpisode(e.getString("title"),(0 until ls.length()).map{l->val v=ls.getJSONObject(l);SourceLine(v.getString("name"),v.getString("url"),v.optBoolean("external"))})
                 },i.optString("remoteId"),i.optString("channelId"),i.optString("externalUrl"),SourceMetadata.parse(i.optJSONObject("metadata")))
             },s.optString("epg"),s.optBoolean("cms"),s.optInt("page",1),s.optInt("pageCount",1),s.optJSONObject("categories")?.let{c->c.keys().asSequence().associateWith{c.optString(it)}}.orEmpty(),s.optJSONArray("categoryNames")?.let{a->(0 until a.length()).map{a.optString(it)}}.orEmpty(),runCatching{SourceImportState.valueOf(s.optString("state"))}.getOrDefault(SourceImportState.Ready),s.optString("notice"),s.optString("origin"),s.optString("stationKey"),SourceEngine.parse(s.optString("engine")),runtimeId=s.optString("runtimeId"),runtimeVersion=s.optInt("runtimeVersion")).let{feed->
                 if(feed.runtimeId.isNotBlank()&&feed.runtimeVersion!=2)feed.copy(runtimeId="",runtimeVersion=0,items=emptyList(),cms=false,state=SourceImportState.Unsupported,notice="旧独立引擎记录，请重新识别播放源")else feed

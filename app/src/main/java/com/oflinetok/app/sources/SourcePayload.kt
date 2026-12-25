@@ -27,6 +27,47 @@ internal object SourcePayload{
         out.toByteArray()
     }
     private fun prefix(data:ByteArray,vararg values:Int)=data.size>=values.size&&values.indices.all{(data[it].toInt() and 255)==values[it]}
+    // Some TVBox catalogues append a marked Base64 JSON document after an image.
+    // Accept only the trailing document, never an archive, executable or a plain photo.
+    private fun imageDocument(data:ByteArray,limit:Int):ByteArray?{
+        val jpeg=prefix(data,0xff,0xd8,0xff)
+        val png=prefix(data,0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a)
+        if(!jpeg&&!png)return null
+        val end=if(jpeg)byteArrayOf(-1,-39)else byteArrayOf(73,69,78,68,-82,66,96,-126)
+        var pos=data.size-end.size
+        while(pos>=0){
+            if(data[pos]==end[0]&&end.indices.all{data[pos+it]==end[it]})break
+            pos--
+        }
+        require(pos>=0){"图片没有完整的播放源配置"}
+        val tail=String(data,pos+end.size,data.size-pos-end.size,Charsets.ISO_8859_1).trim()
+        val star=tail.indexOf("**")
+        require(star in 1..32&&tail.take(star).all{it.isLetterOrDigit()||it=='_'||it=='-'}){"该图片不含可识别的播放源配置"}
+        val encoded=tail.substring(star+2).trim()
+        require(encoded.length in 8..limit&&encoded.all{it in 'A'..'Z'||it in 'a'..'z'||it in '0'..'9'||it in "+/-_=\r\n"}){"图片附带的配置格式错误"}
+        val decoded=binary(encoded)
+        require(decoded.size<=limit&&String(decoded,0,minOf(128,decoded.size),Charsets.UTF_8).trimStart('\uFEFF',' ','\n','\t','\r').startsWith("{")){"图片附带的内容不是 JSON 目录"}
+        return decoded
+    }
+    /** Handle JSONC without modifying quoted URLs or text containing comment markers. */
+    internal fun stripComments(value:String):String{
+        if(!value.startsWith("{")||(!value.contains("//")&&!value.contains("/*")))return value
+        val out=StringBuilder(value.length)
+        var quoted=false;var i=0
+        while(i<value.length){
+            val c=value[i++]
+            when{
+                quoted&&c=='\\'&&i<value.length->{out.append(c);out.append(value[i++])}
+                c=='"'->{quoted=!quoted;out.append(c)}
+                !quoted&&c=='/'&&value.getOrNull(i)=='/'->{while(i<value.length&&value[i]!='\n'&&value[i]!='\r')i++}
+                !quoted&&c=='/'&&value.getOrNull(i)=='*'->{
+                    val end=value.indexOf("*/",i+1);require(end>=0){"配置注释没有结束"};i=end+2;out.append(' ')
+                }
+                else->out.append(c)
+            }
+        }
+        return out.toString()
+    }
     private fun unpack(data:ByteArray,limit:Int):ByteArray?=when{
         prefix(data,0x1f,0x8b)->readBytes(GZIPInputStream(ByteArrayInputStream(data)),limit)
         prefix(data,0x50,0x4b,0x03,0x04)->ZipInputStream(ByteArrayInputStream(data)).use{zip->
@@ -102,9 +143,9 @@ internal object SourcePayload{
         var data=bytes
         var explicitDecryption=false
         repeat(5){
-            val compressed=unpack(data,limit)
+            val compressed=imageDocument(data,limit)?:unpack(data,limit)
             if(compressed!=null){data=compressed;return@repeat}
-            val t=runCatching{text(data)}.getOrNull()
+            val t=runCatching{text(data)}.getOrNull()?.let(::stripComments)
             if(t!=null&&t.startsWith("{")){
                 val root=runCatching{JSONObject(t)}.getOrNull()
                 val alg=root?.optString("algorithm")?.ifBlank{root?.optString("alg").orEmpty()}.orEmpty()

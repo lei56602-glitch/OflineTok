@@ -21,6 +21,7 @@ class SourceImportRulesTest{
     }
     @Test fun dataOnlyEndpointsAreRecognizedWithoutExecutingPlugins(){
         assertNull(SourceImportRules.siteEndpoint(JSONObject().put("type",3).put("api","csp_remote")))
+        assertEquals(SourceImportState.Unverified,SourceImportRules.inspect(JSONObject().put("sites",org.json.JSONArray().put(JSONObject().put("type",3).put("api","csp_Douban"))))[0].state)
         assertNull(SourceImportRules.siteEndpoint(JSONObject().put("type",3).put("api","https://example.com/code.js")))
         assertEquals("https://example.com/api",SourceImportRules.siteEndpoint(JSONObject().put("type",4).put("api","https://example.com/api")))
     }

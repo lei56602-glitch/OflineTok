@@ -26,6 +26,11 @@ internal object SourceImportRules{
         val api=site.optString("api").lowercase()
         if(api in setOf("csp_config","csp_panmarket"))return SourceKind.Plugin
         val text=(site.optString("name")+" "+site.optString("key")).lowercase()
+        if(api in setOf("csp_appdrama2","csp_appdrama","csp_djapp"))return SourceKind.Drama
+        if(api in setOf("csp_ssspguard","csp_shortvideo"))return SourceKind.Video
+        if(api in setOf("csp_allliveguard","csp_alllive","csp_livegzguard","csp_k9580guard","csp_kanqiuguard"))return SourceKind.Live
+        if(api in setOf("csp_mydriveguard","csp_woggguard","csp_duopanguard","csp_seedhubguard","csp_pansearch","csp_ypansoguard","csp_bpansoguard","csp_s_zpsguard","csp_kkssguard","csp_uussguard","csp_misou"))return SourceKind.Plugin
+        if(api in setOf("csp_musicguard","csp_yuetingguard","csp_kugouguard","csp_panmarket"))return SourceKind.Plugin
         return when{
             text.contains("短剧")||text.contains("shortdrama")||text.contains("short drama")->SourceKind.Drama
             text.contains("短视频")||text.contains("shortvideo")||text.contains("short video")->SourceKind.Video
@@ -54,7 +59,8 @@ internal object SourceImportRules{
         val result=mutableListOf<SourceImportInfo>()
         if(sites!=null)for(i in 0 until minOf(sites.length(),100)){
             val site=sites.optJSONObject(i)?:continue
-            result.add(SourceImportInfo(siteKind(site),if(siteEndpoint(site)==null)SourceImportState.Unsupported else SourceImportState.Unverified))
+            val engine=SourceEngine.site(site)
+            result.add(SourceImportInfo(siteKind(site),if(engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)||siteEndpoint(site)!=null)SourceImportState.Unverified else SourceImportState.Unsupported))
         }
         if(lives!=null)for(i in 0 until minOf(lives.length(),100)){
             val live=lives.optJSONObject(i)?:continue

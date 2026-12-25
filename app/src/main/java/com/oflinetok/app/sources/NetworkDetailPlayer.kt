@@ -113,7 +113,7 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
         val h=if(fullscreen||wide)maxHeight else minOf(maxWidth*9f/16f,maxHeight*.50f)
         // Do not compose separate portrait and landscape players.
         Box(Modifier.align(Alignment.TopStart).width(w).height(h).background(Color.Black)){
-            if(episode!=null&&line!=null)key(row.key,episodeIndex,line.url){
+            if(episode!=null&&line!=null&&!line.external)key(row.key,episodeIndex,line.url){
                 NetworkVideo(row,episode,line,history,Modifier.fillMaxSize(),
                     onEnd={if(episodeIndex<episodes.lastIndex)pickEpisode(episodeIndex+1)},
                     onRetryLine={if(lineIndex<episode.lines.lastIndex){lineIndex++;controls=true;interaction++}},
@@ -121,7 +121,18 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
                     onToggleControls={controls=!controls;interaction++},onInteraction={interaction++},onHoldControls={hold=it;interaction++},embedded=!fullscreen)
             }else{
                 SourceCover(item,row.fallbackCover,Modifier.fillMaxSize(),isPreview=true,sourceId=row.sourceId)
-                Text("暂无可播放线路",modifier=Modifier.align(Alignment.Center).background(Color.Black).padding(12.dp),color=Color.White)
+                val page=line?.takeIf{it.external}?.url?.takeIf{SourceCatalog.allowed(it)}?:item.externalUrl.takeIf{SourceCatalog.allowed(it)}.orEmpty()
+                if(page.isBlank()){
+                    Text("暂无可播放线路",modifier=Modifier.align(Alignment.Center).background(Color.Black).padding(12.dp),color=Color.White)
+                }else{
+                    FilledTonalButton(onClick={
+                        runCatching{context.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(page)).addCategory(Intent.CATEGORY_BROWSABLE))}
+                    },modifier=Modifier.align(Alignment.Center)){
+                        Icon(Icons.Filled.OpenInBrowser,null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(if(line?.external==true)"打开当前集播放页"else"打开影片来源页")
+                    }
+                }
             }
             AnimatedVisibility(visible=controls||line==null,modifier=Modifier.align(Alignment.TopCenter),enter=fadeIn(),exit=fadeOut()){
                 Row(Modifier.fillMaxWidth().then(if(fullscreen)Modifier.statusBarsPadding()else Modifier).padding(horizontal=6.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
