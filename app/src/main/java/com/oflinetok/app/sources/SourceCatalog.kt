@@ -29,16 +29,18 @@ internal object SourceCatalog{
     private const val MAX_BYTES=12*1024*1024
     private const val MAX_EPG_BYTES=32*1024*1024
     private const val MAX_ITEMS=30000
-    fun allowed(url:String):Boolean=runCatching{
-        val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https")&&!u.host.isNullOrBlank()&&u.userInfo==null
-    }.getOrDefault(false)
+    fun allowed(url:String):Boolean=SourceAddress.parse(url)!=null
     fun playable(url:String):Boolean=runCatching{
-        val u=Uri.parse(url);u.scheme?.lowercase() in setOf("http","https","rtsp","rtsps","rtmp","rtmps","udp","rtp","srt")&&!u.host.isNullOrBlank()&&(u.userInfo==null||u.scheme in setOf("udp","rtp")&&u.userInfo.isNullOrEmpty())
+        val u=Uri.parse(url)
+        val scheme=u.scheme?.lowercase()
+        if(scheme=="http"||scheme=="https")SourceAddress.parse(url)!=null
+        else scheme in setOf("rtsp","rtsps","rtmp","rtmps","udp","rtp","srt")&&!u.host.isNullOrBlank()&&(u.userInfo==null||u.scheme in setOf("udp","rtp")&&u.userInfo.isNullOrEmpty())
     }.getOrDefault(false)
     private fun resolve(base:String,value:String):String{
         val v=value.trim()
         if(v.isBlank()||v.startsWith("javascript:",true)||v.any{it.isWhitespace()}||v.startsWith("csp_",true))return ""
-        val result=if(playable(v))v else runCatching{URL(URL(base),v).toString()}.getOrDefault("")
+        if(playable(v))return SourceAddress.request(v)?:v
+        val result=SourceAddress.resolve(base,v)?.toString().orEmpty()
         return result.takeIf(::playable).orEmpty()
     }
     private fun read(input:InputStream,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess()):String =
@@ -46,9 +48,10 @@ internal object SourceCatalog{
     fun readFile(context:Context,uri:Uri,access:SourceAccess=SourceAccess())=read(requireNotNull(context.contentResolver.openInputStream(uri)),access=access)
     private data class Response(val url:String,val text:String,val type:String)
     private fun fetch(initial:String,maxBytes:Int=MAX_BYTES,access:SourceAccess=SourceAccess()):Response{
-        require(allowed(initial)){"请输入有效的 HTTP 或 HTTPS 地址"}
-        var address=initial
-        repeat(5){
+        var address=SourceAddress.request(initial)?:error("请输入有效的 HTTP 或 HTTPS 地址")
+        val visited=hashSetOf<String>()
+        repeat(5){hop->
+            require(visited.add(address)){"播放源重定向循环"}
             val conn=URL(address).openConnection() as HttpURLConnection
             try{
                 conn.instanceFollowRedirects=false
@@ -57,11 +60,10 @@ internal object SourceCatalog{
                 conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0")
                 access.headers(address).forEach{(key,value)->conn.setRequestProperty(key,value)}
                 val code=conn.responseCode
-                if(code in 300..399){
-                    address=resolve(address,conn.getHeaderField("Location").orEmpty())
-                    require(allowed(address)){"无效跳转地址"}
+                if(code in setOf(301,302,303,307,308)){
+                    address=SourceAddress.redirect(address,conn.getHeaderField("Location").orEmpty())?:error("无效或不安全的 HTTP 跳转")
                 }else{
-                    require(code in 200..299){"服务器返回 HTTP $code"}
+                    if(code !in 200..299)throw SourceHttpStatus(code,SourceAddress.diagnosticHost(address),hop)
                     val type=conn.contentType.orEmpty()
                     if(type.startsWith("video/")||type.startsWith("audio/")&&!type.contains("mpegurl"))
                         return Response(address,"",type)
@@ -322,7 +324,7 @@ internal object SourceCatalog{
     }
     private fun directSource(name:String,url:String,kind:SourceKind,id:String):MediaSource{
         val title=name.ifBlank{Uri.parse(url).lastPathSegment?:"网络视频"}
-        return MediaSource(id,title,url,kind,listOf(SourceMedia("0",title,kind=kind,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",url)))))))
+        return MediaSource(id,title,url,kind,listOf(SourceMedia("0",title,kind=kind,episodes=listOf(SourceEpisode("播放",listOf(SourceLine("默认线路",SourceAddress.request(url)?:url)))))))
     }
     private fun classify(raw:String,fallback:SourceKind):SourceKind{
         val s=raw.lowercase()

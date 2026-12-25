@@ -4,7 +4,6 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONObject
-import java.net.IDN
 import java.net.URL
 import java.security.KeyStore
 import java.util.Base64
@@ -42,13 +41,7 @@ internal data class SourceAccess(val origin:String="",val authorization:String="
             val ip=parsed.host.split(".").map{it.toIntOrNull()?:return false}
             ip.size==4&&ip.all{it in 0..255}&&(ip[0]==10||ip[0]==192&&ip[1]==168||ip[0]==172&&ip[1] in 16..31)
         }.getOrDefault(false)
-        fun originOf(url:String):String=runCatching{
-            val parsed=URL(url);val protocol=parsed.protocol.lowercase()
-            require(protocol in setOf("http","https")&&parsed.userInfo==null)
-            val host=IDN.toASCII(parsed.host).lowercase()
-            require(host.isNotBlank())
-            "$protocol://$host:${if(parsed.port>=0)parsed.port else parsed.defaultPort}"
-        }.getOrDefault("")
+        fun originOf(url:String):String=SourceAddress.origin(url)
         fun decode(raw:String):SourceAccess=JSONObject(raw).let{j->SourceAccess(j.optString("origin"),j.optString("authorization"),j.optString("cookie"),j.optString("userAgent"),j.optString("referer"),j.optString("key"),j.optString("algorithm"),j.optString("iv"),j.optString("protocol"),j.optString("endpoint"),j.optString("token"),j.optString("username"),j.optString("password"),j.optBoolean("allowLanHttp"))}
     }
 }

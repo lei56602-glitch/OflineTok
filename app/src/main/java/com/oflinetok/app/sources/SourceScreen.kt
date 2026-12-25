@@ -231,7 +231,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     }
                     val importedIds=imported.map{it.id}.toSet()
                     val replaceOrigin=d.original==null&&d.url.isNotBlank()&&!mapped
-                    val next=bridge?.sources?:snapshot.filterNot{it.id==id||it.id in importedIds||(replaceOrigin&&it.id !in hiddenSnapshot&&it.origin==d.url.trim())}+imported
+                    val next=bridge?.sources?:snapshot.filterNot{it.id==id||it.id in importedIds||(replaceOrigin&&it.id !in hiddenSnapshot&&SourceAddress.sameEndpoint(it.origin,d.url.trim()))}+imported
                     imported.forEach{source->
                         if(mapped||d.connectEngine){
                             // Never retransmit credentials from the original configuration to a new provider.

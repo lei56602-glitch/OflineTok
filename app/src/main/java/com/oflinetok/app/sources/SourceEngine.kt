@@ -1,7 +1,6 @@
 package com.oflinetok.app.sources
 
 import org.json.JSONObject
-import java.net.URL
 import java.util.Locale
 
 /** Classification is not permission to execute code. Executable ecosystems use a separately
@@ -58,8 +57,7 @@ internal data class SourceBridgeTarget(val origin:String,val key:String,val name
     companion object{
         fun from(origin:String,key:String,name:String):SourceBridgeTarget?=runCatching{
             val raw=origin.trim()
-            val u=URL(raw)
-            require(u.protocol.lowercase(Locale.ROOT) in setOf("https","http")&&!u.host.isNullOrBlank()&&u.userInfo==null)
+            require(SourceAddress.parse(raw)!=null)
             require(raw.length<=2048&&key.length<=256&&name.length<=256&&(key.isNotBlank()||name.isNotBlank()))
             SourceBridgeTarget(raw,key.trim(),name.trim())
         }.getOrNull()
@@ -73,7 +71,7 @@ internal object SourceBridgeMerge{
         val replaced=linkedMapOf<String,MediaSource>()
         for(feed in resolved){
             val bind=requireNotNull(feed.bridgeTarget)
-            val group=eligible.filter{it.origin==bind.origin}
+            val group=eligible.filter{SourceAddress.sameEndpoint(it.origin,bind.origin)}
             // On legacy installations the station key was never persisted. An exact unique
             // name within the same original configuration is the only safe fallback.
             val exact=if(bind.key.isNotBlank())group.filter{it.stationKey==bind.key}else emptyList()

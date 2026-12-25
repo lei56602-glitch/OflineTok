@@ -1,7 +1,6 @@
 package com.oflinetok.app.sources
 
 import org.json.JSONObject
-import java.net.URI
 import java.util.Locale
 
 /**
@@ -28,13 +27,11 @@ internal object SourcePluginManifest {
 
     private fun address(base:String,value:String):String?=runCatching{
         if(value.isBlank())return null
-        val raw=URI(value.trim())
-        val uri=if(raw.isAbsolute)raw else URI(base).resolve(raw)
-        // The new plugin contract is HTTPS-only. Existing media import retains its old policy.
-        require(uri.scheme.equals("https",true)&&!uri.host.isNullOrBlank()&&uri.userInfo==null)
-        val path=uri.path.orEmpty().lowercase(Locale.ROOT)
+        val url=SourceAddress.resolve(base,value)?:return null
+        require(url.isHttps)
+        val path=url.encodedPath.lowercase(Locale.ROOT)
         require(!SourceFormat.byName(path).executable&&!path.endsWith(".html")&&!path.endsWith(".htm"))
-        uri.toASCIIString()
+        url.toString()
     }.getOrNull()
 
     fun inspect(root:JSONObject,base:String):Result?{

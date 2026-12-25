@@ -177,7 +177,7 @@ internal class RemoteCoverFetcher(
     private fun download(): Artwork {
         val sourceId=options.parameters.value<String>("source-access-id").orEmpty()
         val access=if(sourceId.isNotBlank())SourceAccessStore(options.context).get(sourceId)else SourceAccess()
-        val initial = URL(address)
+        val initial = URL(SourceAddress.request(address) ?: throw IOException("无效封面地址"))
         var url = initial
         repeat(5) {
             if (url.protocol !in setOf("http", "https") || url.userInfo != null) throw IOException("无效封面地址")
@@ -190,9 +190,9 @@ internal class RemoteCoverFetcher(
                 conn.setRequestProperty("User-Agent", "XiaoLiVideo/3.0")
                 access.headers(url.toString()).forEach{(k,v)->conn.setRequestProperty(k,v)}
                 val status = conn.responseCode
-                if (status in 300..399) {
+                if (status in setOf(301,302,303,307,308)) {
                     val location = conn.getHeaderField("Location") ?: throw IOException("无效封面跳转")
-                    url = URL(url, location)
+                    url = URL(SourceAddress.redirect(url.toString(),location) ?: throw IOException("无效或不安全的封面跳转"))
                 } else {
                     if (status !in 200..299) throw IOException("封面 HTTP $status")
                     if (conn.contentLengthLong > MAX_INPUT) throw IOException("封面过大")
