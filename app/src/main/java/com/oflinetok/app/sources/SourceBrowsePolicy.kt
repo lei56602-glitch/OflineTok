@@ -32,6 +32,20 @@ internal object SourceBrowsePolicy{
     fun columns(widthDp:Int,landscape:Boolean)=if(landscape)(widthDp/118).coerceIn(3,7)else 3
     fun nextLineIndex(previousName:String,episode:SourceEpisode):Int=episode.lines.indexOfFirst{it.name==previousName}.coerceAtLeast(0)
 
+    /**
+     * FongMi-style bounded line fallback. Never retry a URL already tried in this
+     * episode, never cycle endlessly, and never autoplay an external page.
+     */
+    fun nextUntriedLineIndex(episode:SourceEpisode,current:Int,attempted:Set<String>):Int?{
+        val lines=episode.lines
+        if(lines.size<2)return null
+        val start=current.coerceIn(0,lines.lastIndex)
+        return (1 until lines.size).map{(start+it)%lines.size}.firstOrNull{index->
+            val line=lines[index]
+            !line.external&&line.url.isNotBlank()&&line.url !in attempted
+        }
+    }
+
     /** Keep alternative providers for the same episode rather than dropping backup lines. */
     fun mergeEpisodeLines(episodes:List<SourceEpisode>):List<SourceEpisode> =
         episodes.groupBy{it.title}.map{(title,group)->

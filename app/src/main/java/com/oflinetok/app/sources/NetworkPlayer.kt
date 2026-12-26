@@ -209,7 +209,8 @@ private fun EpisodeSelector(count:Int,selectedPage:Int,modifier:Modifier=Modifie
 @Composable
 internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,history:android.content.SharedPreferences,modifier:Modifier,
     onEnd:()->Unit,onRetryLine:()->Unit,onToggleLandscape:()->Unit,landscape:Boolean,
-    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit,embedded:Boolean=false){
+    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit,embedded:Boolean=false,
+    onPlaybackFailure:()->Unit={}){
     val context=LocalContext.current
     val access by produceState<SourceAccess?>(null,row.sourceId){value=withContext(Dispatchers.IO){SourceAccessStore(context).get(row.sourceId)}}
     val sourceAccess=access
@@ -244,10 +245,14 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     val compat=if(needsScopedEngine)false else if(u.scheme in setOf("rtmp","rtmps","udp","rtp","srt"))true else profile.usesVlc(autoCompat,autoFallback)
     var playing by remember(line.url){mutableStateOf(true)}
     var failed by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
+    var failureCode by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf("")}
     var ready by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
     val toggleControls by rememberUpdatedState(onToggleControls)
     val interactionCallback by rememberUpdatedState(onInteraction)
     val holdCallback by rememberUpdatedState(onHoldControls)
+    val failureCallback by rememberUpdatedState(onPlaybackFailure)
+    // FongMi-style bounded failover is owned by the parent episode, never by the decoder.
+    LaunchedEffect(failed,playUrl,live){if(failed&&!live)failureCallback()}
     var speed by remember{mutableFloatStateOf(1f)}
     var aspect by remember{mutableStateOf("原始比例")}
     var settings by remember{mutableStateOf(false)}
@@ -286,7 +291,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
                 if(state==Player.STATE_ENDED&&!live){history.edit().remove(resumeKey).apply();endCallback()}
             }
             override fun onPlayerError(error:PlaybackException){
-                if(!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
+                if(!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else{failureCode=error.errorCodeName;failed=true}
             }
         }
         exo?.addListener(listener)
@@ -298,6 +303,13 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
         }
     }
     AutoDecodeWatchdog(exo,!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat&&playing&&ready,line.url){rememberPosition();autoFallback=true}
+    // A stalled first frame should eventually surface a recoverable line failure.
+    LaunchedEffect(playUrl,ready,failed,playing,live){
+        if(!live&&playing&&!ready&&!failed){
+            delay(35000)
+            if(!ready&&!failed){failureCode="STARTUP_TIMEOUT";failed=true}
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){playing=false}
     LaunchedEffect(playing,exo,vlc){exo?.playWhenReady=playing;vlc?.setPlaying(playing)}
     LaunchedEffect(speed,aspect,exo,vlc){if(!live){exo?.setPlaybackSpeed(speed);vlc?.setPlaybackRate(speed)};vlc?.setDisplayMode(aspect)}
@@ -324,6 +336,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
         if(!playing&&!failed&&controlsVisible)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
             Text("当前解码方式或线路无法播放",color=Color.White)
+            if(failureCode.isNotBlank())Text("故障类型："+failureCode,color=Color(0xFFCDD7DF),style=MaterialTheme.typography.labelMedium)
             TextButton(onClick={decodeDialog=true}){Text("更多 · 播放设置")}
             Button(onClick=onRetryLine){Text("切换线路")}
         }

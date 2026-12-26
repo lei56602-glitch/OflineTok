@@ -31,6 +31,20 @@ class SourceRuntimeCodecTest{
         assertEquals("https://example.org/config/covers/detail.jpg",detail.cover)
         assertTrue(detail.episodes.isNotEmpty())
     }
+    @Test fun fongMiSingleDetailWithoutMatchingVodIdCanStillOpenEpisodes(){
+        val source=SourceMedia("movie","示例短剧",kind=SourceKind.Drama,episodes=emptyList(),remoteId="catalog-id")
+        val single=JSONObject().put("list",JSONArray().put(JSONObject()
+            .put("vod_name","示例短剧")
+            .put("vod_play_from","主线")
+            .put("vod_play_url","第1集"+36.toChar()+"play-opaque")))
+        val detail=SourceRuntimeCodec.detail(source,id,single)
+        assertEquals("示例短剧",detail.title)
+        assertEquals(1,detail.episodes.size)
+        assertEquals("play-opaque",SourceRuntimeCodec.decode(detail.episodes.single().lines.single().url).third)
+        val ambiguous=JSONObject().put("list",JSONArray().put(JSONObject().put("vod_id","unrelated-1"))
+            .put(JSONObject().put("vod_id","unrelated-2")))
+        assertTrue(runCatching{SourceRuntimeCodec.detail(source,id,ambiguous)}.isFailure)
+    }
     @Test fun directMediaOnly(){
         assertEquals("https://example.invalid/test.mp4",SourceRuntimeCodec.playUrl(JSONObject("""{"parse":0,"url":"https://example.invalid/test.mp4"}""")))
         for(raw in listOf("""{"parse":1,"url":"https://example.invalid/"}""","""{"parse":0,"url":"file:///data/private"}""","""{"parse":0,"url":"https://example.invalid/","header":{"Cookie":"secret"}}""")){

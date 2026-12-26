@@ -51,6 +51,18 @@ class SourceBrowsePolicyTest {
         assertEquals(1,SourceBrowsePolicy.nextLineIndex("备线",merged[0]))
         assertEquals("第2集",merged[1].title)
     }
+    @Test fun failedLinesDoNotLoopAndExternalPagesAreSkipped(){
+        val episode=SourceEpisode("第1集",listOf(
+            SourceLine("主线","https://cdn.invalid/a.m3u8"),
+            SourceLine("备用","https://cdn.invalid/b.m3u8"),
+            SourceLine("重复地址","https://cdn.invalid/a.m3u8"),
+            SourceLine("浏览器","https://web.invalid/watch",external=true),
+            SourceLine("后备","https://cdn.invalid/c.m3u8")))
+        assertEquals(1,SourceBrowsePolicy.nextUntriedLineIndex(episode,0,setOf("https://cdn.invalid/a.m3u8")))
+        assertEquals(4,SourceBrowsePolicy.nextUntriedLineIndex(episode,1,setOf("https://cdn.invalid/a.m3u8","https://cdn.invalid/b.m3u8")))
+        assertNull(SourceBrowsePolicy.nextUntriedLineIndex(episode,4,setOf("https://cdn.invalid/a.m3u8","https://cdn.invalid/b.m3u8","https://cdn.invalid/c.m3u8")))
+        assertNull(SourceBrowsePolicy.nextUntriedLineIndex(SourceEpisode("仅一条",listOf(episode.lines.first())),0,emptySet()))
+    }
     @Test fun autoplaySkipsEmptyAndBrowserOnlyEpisodes(){
         val episodes=listOf(
             SourceEpisode("第1集",listOf(SourceLine("主线","https://example.invalid/1.m3u8"))),
