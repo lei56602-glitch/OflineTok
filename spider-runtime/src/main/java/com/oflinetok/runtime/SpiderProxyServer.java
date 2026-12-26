@@ -55,7 +55,10 @@ final class SpiderProxyServer extends NanoHTTPD {
         try {
             Map<String, String> params = new HashMap<>();
             params.putAll(session.getParms());
-            params.putAll(session.getHeaders());
+            // Never let arbitrary HTTP headers override the proxy's station identity.
+            session.getHeaders().forEach((key, value) -> {
+                if (!key.equalsIgnoreCase("siteKey")) params.putIfAbsent(key, value);
+            });
             if (session.getMethod() == Method.POST) {
                 Map<String, String> files = new HashMap<>();
                 try {
