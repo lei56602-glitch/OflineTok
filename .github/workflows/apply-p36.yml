@@ -1,0 +1,27 @@
+name: Apply preview36 patch
+on:
+  push:
+    paths:
+      - '.github/workflows/apply-p36.yml'
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          set -e
+          curl -fsSL --retry 3 --max-time 120 -o /tmp/p36.patch "https://aka.doubaocdn.com/s/gTtb2pgMT3"
+          wc -c /tmp/p36.patch
+          sed -i 's/^ diff --git/diff --git/' /tmp/p36.patch
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git apply --whitespace=nowarn /tmp/p36.patch
+          git add -A
+          git commit -m "feat: preview36 spider diagnostics, 90s timeout, ext URL encoding"
+          git push origin HEAD:main
+          git rm -q .github/workflows/apply-p36.yml
+          git commit -m "chore: remove temporary patch workflow"
+          git push origin HEAD:main
