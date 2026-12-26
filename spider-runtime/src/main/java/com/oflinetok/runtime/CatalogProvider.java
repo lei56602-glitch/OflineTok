@@ -68,7 +68,14 @@ public final class CatalogProvider extends ContentProvider {
                     result=new JSONObject().put("parse",0).put("url",RegistrationStore.https(result.optString("url")));break;
                 case "player":{
                     String flag=string(b,"flag",256),remote=RegistrationStore.required(string(b,"remoteId",8192),8192);
-                    result=store.isJar(id)?RuntimeProtocol.playerJar(spider,flag,remote):RuntimeProtocol.player(spider,flag,remote);
+                    java.util.ArrayList<String> vip=b.getStringArrayList("vipFlags");
+                    java.util.List<String> flags=new java.util.ArrayList<>();
+                    if(vip!=null)for(String value:vip){
+                        if(value==null || value.length()>128)throw new IllegalArgumentException("invalid VIP flag");
+                        if(!value.isBlank()&&!flags.contains(value))flags.add(value);
+                        if(flags.size()>80)throw new IllegalArgumentException("too many VIP flags");
+                    }
+                    result=store.isJar(id)?RuntimeProtocol.playerJar(spider,flag,remote,flags):RuntimeProtocol.player(spider,flag,remote,flags);
                     break;
                 }
                 default: return failure("未知方法");
