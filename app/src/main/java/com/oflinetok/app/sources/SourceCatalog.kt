@@ -206,9 +206,32 @@ internal object SourceCatalog{
                     .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
                 continue
             }
-            // TVBox spider JAR sites (type 3 / csp_*): run the configuration's spider package in the private engine process.
+            // Pure declarative XBPQ rules may run without downloading a JAR or executing
+            // JavaScript. This is only used for simple HTML/episode extraction rules.
             val siteApi=site.optString("api").trim()
             val siteJar=site.optString("jar").trim().ifBlank{root?.optString("spider").orEmpty().trim()}
+            if(siteApi.equals("csp_XBPQ",true)){
+                val rulesUrl=SourceAddress.request(site.optString("ext"))
+                if(rulesUrl!=null){
+                    val simple=runCatching{
+                        val rules=fetch(rulesUrl,64000,access,timeoutMs=7000)
+                        val rule=JSONObject(rules.text)
+                        require(XbpqDeclarative.supported(rule)){"复杂 XBPQ 指令需要插件引擎"}
+                        val initialUrl=XbpqDeclarative.pageUrl(rule,1)
+                        val html=fetch(initialUrl,2*1024*1024,access,timeoutMs=8000)
+                        val entry=MediaSource(sid,title,rules.url,inferred,emptyList(),
+                            origin=url,stationKey=stationKey,engine=SourceEngine.RulePlugin,cms=true)
+                        XbpqDeclarative.catalog(entry,rule,html.text,html.url,1,"")
+                            .also{require(it.items.isNotEmpty()){"声明式规则未识别到影视目录"}}
+                    }.getOrNull()
+                    if(simple!=null){
+                        result.add(simple.copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,
+                            parseFlags=parserConfig.flags))
+                        continue
+                    }
+                }
+            }
+            // Complex TVBox spider JAR sites still use the private plugin engine.
             if(context!=null&&siteApi.startsWith("csp_",true)&&siteJar.isNotBlank()&&siteApi.matches(Regex("csp_[A-Za-z0-9_$]{1,120}"))){
                 val extRaw=site.opt("ext")
                 val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}
@@ -563,6 +586,13 @@ internal object SourceCatalog{
             categories=categories,categoryNames=names)
     }
     fun page(source:MediaSource,page:Int,group:String="",query:String="",access:SourceAccess=SourceAccess(),context:Context?=null):MediaSource{
+        if(source.engine==SourceEngine.RulePlugin&&allowed(source.url)){
+            val rules=fetch(source.url,64000,access,timeoutMs=7000)
+            val rule=JSONObject(rules.text)
+            val target=XbpqDeclarative.pageUrl(rule,page,group,query)
+            val html=fetch(target,2*1024*1024,access,timeoutMs=8000)
+            return XbpqDeclarative.catalog(source,rule,html.text,html.url,page,group)
+        }
         if(source.runtimeId.isNotBlank())return SourceRuntimeClient.page(requireNotNull(context),source,page,group,query)
         if(source.engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeBili))return nativePage(source,page,group,query,access)
         if(source.engine==SourceEngine.NativeHtml)return source.copy(page=page,pageCount=page,items=if(page==1)source.items else emptyList())
@@ -891,6 +921,12 @@ internal object SourceCatalog{
         }
     }
     fun detail(source:MediaSource,item:SourceMedia,access:SourceAccess=SourceAccess(),context:Context?=null):SourceMedia{
+        if(source.engine==SourceEngine.RulePlugin&&allowed(source.url)){
+            require(allowed(item.remoteId)){"XBPQ 影视详情地址无效"}
+            val rules=fetch(source.url,64000,access,timeoutMs=7000)
+            val html=fetch(item.remoteId,2*1024*1024,access,timeoutMs=8000)
+            return XbpqDeclarative.detail(item,JSONObject(rules.text),html.text,html.url)
+        }
         if(source.runtimeId.isNotBlank())return SourceRuntimeClient.detail(requireNotNull(context),source,item)
         if(source.engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeBili,SourceEngine.NativeHtml))
             return nativeDetail(source,item,access)
