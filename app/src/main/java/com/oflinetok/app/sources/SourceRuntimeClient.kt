@@ -123,9 +123,17 @@ internal object SourceRuntimeClient {
         return SourceRuntimeCodec.playUrl(json)
     }
     /** TVBoxOSC-style playerContent: returns the full JSON (parse/jx/url/header) for the parse chain. */
-    fun playerContent(context:Context,line:String):JSONObject{
+    fun playerContent(context:Context,line:String,vipFlags:List<String> = emptyList()):JSONObject{
         val (id,flag,remote)=SourceRuntimeCodec.decode(line)
-        val (_,json)=invoke(context,"player",Bundle().apply{putString("id",id);putString("flag",flag);putString("remoteId",remote)})
+        // CatVod playerContent(flag,id,vipFlags): keep the site's VIP parse flags.
+        // Bound the IPC payload and don't pass arbitrary unbounded configuration data.
+        val sanitized=vipFlags.map(String::trim)
+            .filter{it.isNotBlank()&&it.length<=128}
+            .distinct().take(80)
+        val (_,json)=invoke(context,"player",Bundle().apply{
+            putString("id",id);putString("flag",flag);putString("remoteId",remote)
+            putStringArrayList("vipFlags",ArrayList(sanitized))
+        })
         return json
     }
 }
