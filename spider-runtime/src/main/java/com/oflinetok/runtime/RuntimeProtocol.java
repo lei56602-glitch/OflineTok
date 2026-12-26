@@ -41,7 +41,12 @@ final class RuntimeProtocol {
                         result=parse(spider.categoryContent(entry.optString("type_id"),Integer.toString(page),false,new HashMap<>()));
                         if(!result.has("class")) result.put("class",classes);
                         JSONArray rows=result.optJSONArray("list");
-                        if(rows!=null&&rows.length()>0) return result;
+                        if(rows!=null&&rows.length()>0) {
+                            // Tell the Android catalog which category actually provided
+                            // the default page, so page 2 never jumps back to an empty one.
+                            result.put("_xiaoliFallbackCategory",entry.optString("type_id"));
+                            return result;
+                        }
                         if(empty==null) empty=result;
                     }catch(Exception ignored){
                         // One unsupported group should not hide later working ones.
