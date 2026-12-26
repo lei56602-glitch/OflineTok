@@ -28,15 +28,24 @@ final class QuickJsScriptPolicy {
         return parsed.toString();
     }
 
-    static String source(String script) {
+    static String text(String script) {
         if (script == null || script.isBlank() || script.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES
                 || script.indexOf((char) 0) >= 0) {
             throw new IllegalArgumentException("JS 脚本为空或体积超限");
         }
-        // FongMi ESM imports require its full CatVod host and native wrapper. Never
-        // silently claim those advanced plugins work under the simpler JS contract.
-        if (MODULE_SYNTAX.matcher(script).find()) {
-            throw new IllegalArgumentException("该 JS 站源依赖 FongMi 模块宿主；当前内置 QuickJS 仅支持同步 spider 对象");
+        return script;
+    }
+
+    static boolean hasModuleSyntax(String script) {
+        return script != null && MODULE_SYNTAX.matcher(script).find();
+    }
+
+    static String source(String script) {
+        text(script);
+        // Existing synchronous globalThis.spider path still excludes ESM.
+        // ESM must pass the stricter offline module-graph policy separately.
+        if (hasModuleSyntax(script)) {
+            throw new IllegalArgumentException("模块脚本须通过 QuickJS ES 模块加载器");
         }
         return script;
     }
