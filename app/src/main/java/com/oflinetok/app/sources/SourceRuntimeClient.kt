@@ -48,7 +48,7 @@ internal object SourceRuntimeClient {
         }
         val spec=if(md5.isEmpty())url else "$url;md5;$md5"
         // FongMi Site.fetchExt(): an http(s) ext is downloaded first and the body is passed to spider.init.
-        val resolvedExtend=downloadExt(extend)
+        val resolvedExtend=downloadExt(extend,api.equals("csp_XBPQ",true))
         val (id,json)=invoke(context,"register",Bundle().apply{
             putString("kind","jar");putString("origin",old.origin.ifBlank{"config"});putString("key",old.stationKey);putString("name",old.name.take(256))
             putString("jar",spec);putString("api",api);putString("extend",resolvedExtend)
@@ -57,30 +57,46 @@ internal object SourceRuntimeClient {
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
         return result
     }
-    private fun downloadExt(extend:String):String{
-        val rawValue=extend.trim()
-        if(!rawValue.startsWith("http://",true)&&!rawValue.startsWith("https://",true))return extend
-        // Percent-encode non-ASCII path segments (e.g. /json/乾坤短剧.json) before opening the stream.
-        val value=SourceAddress.parse(rawValue)?.toString()?:rawValue
-        return runCatching{
-            val conn=java.net.URL(value).openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout=8000;conn.readTimeout=15000;conn.instanceFollowRedirects=true
-            conn.setRequestProperty("User-Agent","okhttp/4.12.0");conn.setRequestProperty("Accept","application/json,text/plain,*/*")
-            try{
-                if(conn.responseCode !in 200..299)return@runCatching extend
-                val out=java.io.ByteArrayOutputStream()
-                val buffer=ByteArray(8192)
-                conn.inputStream.use{input->
-                    while(true){
-                        val n=input.read(buffer);if(n<0)break
-                        if(out.size()+n>64000)return@runCatching extend
-                        out.write(buffer,0,n)
+    /**
+     * FongMi Site.fetchExt(): fetch a remote rule before spider.init(). XBPQ
+     * requires rule JSON, so an HTTP failure must not masquerade as valid JSON.
+     * Redirects are bounded and HTTPS cannot be downgraded.
+     */
+    private fun downloadExt(extend:String,requireJson:Boolean=false):String{
+        val raw=extend.trim()
+        if(!raw.startsWith("http://",true)&&!raw.startsWith("https://",true))return extend
+        return try{
+            var next=SourceAddress.request(raw)?:error("规则文件 URL 无效")
+            var redirects=0
+            while(true){
+                val conn=java.net.URL(next).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout=8000
+                conn.readTimeout=15000
+                conn.instanceFollowRedirects=false
+                conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0 (TVBox-compatible)")
+                conn.setRequestProperty("Accept","application/json,text/plain,*/*")
+                try{
+                    val status=conn.responseCode
+                    if(status in setOf(301,302,303,307,308)){
+                        if(++redirects>4)error("规则文件跳转过多")
+                        next=SourceAddress.redirect(next,conn.getHeaderField("Location").orEmpty())
+                            ?:error("规则文件跳转不安全")
+                        continue
                     }
-                }
-                val body=String(out.toByteArray(),Charset.forName("UTF-8")).trim()
-                if(body.isEmpty())extend else body
-            }finally{conn.disconnect()}
-        }.getOrDefault(extend)
+                    require(status in 200..299){"规则文件服务器返回 HTTP "+status}
+                    val body=String(SourcePayload.readBytes(conn.inputStream,64000),Charsets.UTF_8).trim()
+                    require(body.isNotBlank()){"规则文件为空"}
+                    if(requireJson)require(JSONObject(body).length()>0){"XBPQ 规则文件不是有效 JSON"}
+                    return body
+                }finally{conn.disconnect()}
+            }
+            @Suppress("UNREACHABLE_CODE")
+            extend
+        }catch(e:Exception){
+            if(requireJson)throw IllegalArgumentException("XBPQ 规则文件加载失败："+
+                (e.message?.take(75)?:"无法读取"),e)
+            extend
+        }
     }
     fun refresh(context:Context,source:MediaSource):MediaSource{
         require(source.runtimeVersion==2&&source.runtimeId.isNotBlank()){"请重新识别该源的原始配置"}
