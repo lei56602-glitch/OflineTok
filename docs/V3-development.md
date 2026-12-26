@@ -56,3 +56,6 @@
 
 
 预览版42（FongMi 播放源兼容第五阶段）：小李视频播放器在调用内置 Type4/TVBox-CSP 的 `playerContent(flag, id, vipFlags)` 时，现从已导入播放源的全局 `flags[]` 传递去重且有长度上限的 VIP 解析标记（例如站点声明的 qq、youku、iqiyi）；通过应用到私有 :catalog 进程的 Bundle IPC，最终交给已注册插件，保留内置播放器对 parse/jx/header 的既有解析流程。CSP 首页 `homeContent` 为空、`homeVideoContent` 不可用或为空时，优先尝试前 3 个分类以定位有效目录；有内容即返回，后续页面只请求一个类别，防止耗时无界及误混其他分类。新增 Java 回归测试：flags 确实进入 spider，分类回退保持分类列表，第二页不跨分类；构建 CI 继续跑 app 和 spider-runtime 单元测试。第三方脚本执行仍需要与当前 APK 兼容、来源可信且具有适当许可的 QuickJS/Python/Guard 运行时；此版本未将 FongMi 的独立本地运行环境完整打包，也未完成各个网络源的真机验收。保留现有界面、本地视频、相册和隐私空间。
+
+ 
+预览版43（XBPQ 声明式兼容第六阶段）：新增不执行任何 JavaScript/Python/JAR 代码的 `XbpqDeclarative.kt` 引擎，支持简单 XBPQ JSON 中 `主页url`、`分类url`、`分类`/`分类值`、`数组`、`标题`、`图片`、`链接`、`播放数组`、`播放列表`、`播放链接`、`播放标题` 的受限双标记 `开始&&结束` 提取，以及 `/path/+` URL 拼接、UTF-8 URL 模板编码。对 `csp_XBPQ` 配置优先验证对应远程 JSON 规则并尝试以声明式引擎获取影视海报目录；成功后将规则 URL 保存在站源地址中，分类/翻页与影片详情、选集可再加载。复杂脚本、urlDecode 和替换指令不执行，继续交给已有的私有 CSP JAR 引擎（若用户具备可信兼容插件）而不是伪造播放源。HTTP/HTTPS URL 由 SourceAddress 校验，目录及选集提取设置上限。本阶段可为简单的授权 XBPQ 规则提供无需 JAR 的目录、海报、详情和跳转播放页；最终播放仍依赖具体站点可访问、Media3 对媒体的兼容以及按现有规则的解析/嗅探，不保证支持所有第三方站点或加密脚本。已新增无需外网的规则和选集回归测试并纳入 CI。保留原有 UI、本地视频、相册、隐私空间。
