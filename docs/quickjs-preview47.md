@@ -27,3 +27,16 @@ preview44～46 已经有 QuickJS Android JNI、ES 模块解析、受限同步网
 FongMi 的完整 Promise/async/catvod:host、Guard 原生模块、流媒体代理与不同播放源的真机端到端授权测试仍待开发和验证。基础 QuickJS Android JNI 库并未明确提供“安全中断运行中 JS 脚本”的原生机制，不能把 Java 调用超时当成真正的恶意脚本隔离边界。
 
 如模拟器条件不支持 ARM native ABI，或者 GitHub Actions 的 KVM 不可用，必须将对应检查列为失败或不支持，不能把单元测试通过代替真实 JNI 执行成功。
+
+
+## 实际签名审计结果与后续配置
+
+- 首轮 preview47 构建 #97 的 Release APK 编译和 ARM 库检查已经通过，但签名审计发现 GitHub Actions **没有配置固定的 Release 密钥**。日志显示使用 `CN=Android Debug` 证书；这种 APK 不能保证覆盖升级其他构建安装的版本。
+- #97 的签名检查步骤失败是因为 `apksigner` 新版输出以 `V2 Signer:` 开头，CI 当时错误地匹配 `Signer #1`。现已改为匹配证书 SHA-256 行，既校验 APK 是否已签名，也记录指纹。
+- PR 和分支预览构建在缺失 Release Key 时显示明确的警告；但正式的 `v*` GitHub Tag Release **必须**配置稳定密钥，否则 CI 将拒绝发布，而不是交付以后无法可靠覆盖安装的 APK。
+- 固定密钥应由仓库拥有者在 GitHub 仓库 Settings → Secrets and variables → Actions 中设置 `SIGNING_KEYSTORE_BASE64`（本地生成的 .jks 文件 Base64 文本）及 `SIGNING_PASSWORD`（该 keystore 与 keyAlias=`oflinetok` 的密码）。**不要把私钥、JKS 或密码提交到公开仓库、Issue 或聊天室。**
+- 签名密钥一旦选择必须长期保存，今后安装升级需要一致的证书指纹。新密钥不能覆盖已有不同证书安装的 APK，除非走平台支持的正式签名密钥轮换流程。确认 APK 和重要用户数据备份后再考虑重装；不要贸然卸载，因为隐私空间等应用私有数据可能随卸载丢失。
+
+## 实际 CI 策略
+
+原生 Android 模拟器测试与 APK 构建**并行运行**，降低发现 JNI 问题的延迟；两个作业均应通过后再合并 PR。Linux x86_64 Android API35 的测试结果只能证明模拟器环境，不等于 vivo 的 ARM64 实机结果。
