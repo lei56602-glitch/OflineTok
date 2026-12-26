@@ -7,7 +7,7 @@
 - 在 `:spider-runtime` 引入 Maven Central **io.github.taoweiji.quickjs:quickjs-android:1.4.6**（Apache-2.0，<https://github.com/taoweiji/quickjs-android>），版本固定，不复制 FongMi/TV 的 GPL 代码。
 - 仅接受配置 `sites[]` 内 `type:3` 且 `api` 指向 HTTPS `.js` / `.mjs` 的站点；与当前 CMS、CSP JAR、直播、本地视频、相册及隐私空间路径完全分离。
 - 私有 `:catalog` 进程请求脚本：禁止重定向、无 HTTP 及 URL 凭证、20 秒请求上限、256 KiB 下载上限。
-- 每站点使用独立 QuickJS 原生运行时与 JS 上下文，并保留至多 12 个近期上下文；移除站源时清理对应运行时。
+- 每站点使用有独立归属的 HandlerThread、QuickJS 原生运行时和 JS 上下文，并保留至多 12 个近期上下文；移除站源或 LRU 淘汰时关闭运行时并退出线程。普通 JS 调用等待上限为 20 秒（初始化 30 秒、清理 4 秒）。
 - 当前允许简化的**同步** `globalThis.spider` 接口：`init(extend)`、`homeContent(filter)`、`homeVideoContent()`、`categoryContent(tid,page,filter,ext)`、`detailContent(ids)`、`searchContent(keyword,quick,page)`、`playerContent(flag,id,vipFlags)`。
 - 各方法返回 JS 对象或 JSON 字符串，经桥接进入既有 `RuntimeProtocol` / `SourceRuntimeCodec`，因此媒体列表、详情、选集和播放候选使用原有解析链。
 - 不向 JS 提供 Android Context、文件、系统存储、原生网络请求等绑定。没有这些宿主接口的 JS 只适用于公开、用户授权且自行提供静态数据的测试脚本。
