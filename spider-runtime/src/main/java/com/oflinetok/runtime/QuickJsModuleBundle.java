@@ -3,6 +3,7 @@ package com.oflinetok.runtime;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Collections;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -46,7 +47,7 @@ final class QuickJsModuleBundle {
 
     private QuickJsModuleBundle(String url, LinkedHashMap<String,String> modules) {
         this.entryUrl = url;
-        this.modules = Map.copyOf(modules);
+        this.modules = Collections.unmodifiableMap(new LinkedHashMap<>(modules));
     }
 
     static boolean isModule(String text) {
