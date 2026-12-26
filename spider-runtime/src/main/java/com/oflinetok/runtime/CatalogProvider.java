@@ -50,6 +50,8 @@ public final class CatalogProvider extends ContentProvider {
         if("register".equals(method)){
             if("jar".equals(b.getString("kind","http"))){
                 id=store.registerJar(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"jar",8192),string(b,"api",128),string(b,"extend",65536));
+            }else if("js".equals(b.getString("kind","http"))){
+                id=store.registerJs(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"api",8192),string(b,"extend",16000));
             }else{
                 id=store.register(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"endpoint",8192),string(b,"extend",16000));
             }
