@@ -17,7 +17,7 @@ jobs:
       - name: Apply 3.0.2 python runtime patch
         run: |
           base64 -d tools/compat71.patch.gz.b64 | gunzip > /tmp/compat71.patch
-          git apply /tmp/compat71.patch
+          git apply --exclude=tools/publish-runtime.sh /tmp/compat71.patch
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
