@@ -53,3 +53,6 @@
 
  
 预览版41（FongMi 播放源兼容第四阶段）：针对多 JAR/多站点内置播放源，私有 :catalog 进程的 CatVod /proxy 现在按 siteKey 选择确切的 JAR Proxy 类；多个 JAR 共存时不再遍历所有代理实现，重复站点键映射到不同代理时直接拒绝歧义路由，避免错误切线或跨站转发。loopback 请求头不能覆盖 URL 的 siteKey。TVBox 配置的 `spider`、`jar`、`ext`、`url`、`wallpaper` 等相对路径改为按 JSON 字段解析，兼容 `./`、`../` 和相对 MD5 校验文件；不再对配置文本全局替换，保证影视名称、描述、脚本字符串和已有的绝对地址不被改坏。XBPQ HTTPS/HTTP 规则地址最多 4 次安全跳转、最多 64KB，规则非空且需是有效 JSON，失败展示错误而不再静默交给 spider.init 错误输入。已增加本地代理路由及 TVBox 相对路径单元测试，CI 包含配置路径回归测试。此次是内部 FongMi 兼容改进，不是 QuickJS/Python/Guard 原生模块全部移植；第三方实时短剧、封面和选集仍需真机与授权网络源验证。未修改本地视频、相册或隐私空间。
+
+
+预览版42（FongMi 播放源兼容第五阶段）：小李视频播放器在调用内置 Type4/TVBox-CSP 的 `playerContent(flag, id, vipFlags)` 时，现从已导入播放源的全局 `flags[]` 传递去重且有长度上限的 VIP 解析标记（例如站点声明的 qq、youku、iqiyi）；通过应用到私有 :catalog 进程的 Bundle IPC，最终交给已注册插件，保留内置播放器对 parse/jx/header 的既有解析流程。CSP 首页 `homeContent` 为空、`homeVideoContent` 不可用或为空时，优先尝试前 3 个分类以定位有效目录；有内容即返回，后续页面只请求一个类别，防止耗时无界及误混其他分类。新增 Java 回归测试：flags 确实进入 spider，分类回退保持分类列表，第二页不跨分类；构建 CI 继续跑 app 和 spider-runtime 单元测试。第三方脚本执行仍需要与当前 APK 兼容、来源可信且具有适当许可的 QuickJS/Python/Guard 运行时；此版本未将 FongMi 的独立本地运行环境完整打包，也未完成各个网络源的真机验收。保留现有界面、本地视频、相册和隐私空间。

@@ -37,7 +37,7 @@ internal object SourcePlayResolver{
         val candidate=when{
             line.url.startsWith(SourceRuntimeCodec.PREFIX)->{
                 val ctx=requireNotNull(context){"缺少运行环境"}
-                val json=SourceRuntimeClient.playerContent(ctx,line.url)
+                val json=SourceRuntimeClient.playerContent(ctx,line.url,source?.parseFlags.orEmpty())
                 TvBoxPlay.runtimeCandidate(json)?.let{c->if(c.flag.isBlank())c.copy(flag=flag)else c}
                     ?:error("内置引擎没有返回可播放地址")
             }

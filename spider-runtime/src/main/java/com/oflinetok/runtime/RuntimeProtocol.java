@@ -18,17 +18,36 @@ final class RuntimeProtocol {
             JSONArray classes=home.optJSONArray("class");
             JSONArray first=home.optJSONArray("list");
             if(page==1 && (first==null||first.length()==0)){
-                JSONObject video=parse(spider.homeVideoContent());
-                first=video.optJSONArray("list");
-                if(first!=null) home.put("list",first);
+                // Many CSP spiders only support categoryContent; a failed home-video
+                // call must not prevent fallback to an available category.
+                try {
+                    JSONObject video=parse(spider.homeVideoContent());
+                    first=video.optJSONArray("list");
+                    if(first!=null) home.put("list",first);
+                }catch(Exception ignored){
+                    // Keep home categories and try a bounded number of groups.
+                }
             }
             if((first==null||first.length()==0||page>1)&&classes!=null&&classes.length()>0){
-                JSONObject entry=classes.optJSONObject(0);
-                if(entry!=null) {
-                    result=parse(spider.categoryContent(entry.optString("type_id"),Integer.toString(page),false,new HashMap<>()));
-                    if(!result.has("class")) result.put("class",classes);
-                    return result;
+                JSONObject empty=null;
+                // TVBox site feeds may advertise a first empty category (e.g. 热门).
+                // Try at most three on the first page; later pages stay in the
+                // requested first category and never scan unrelated groups.
+                int tries=page==1?Math.min(3,classes.length()):1;
+                for(int i=0;i<tries;i++){
+                    JSONObject entry=classes.optJSONObject(i);
+                    if(entry==null||entry.optString("type_id").isBlank())continue;
+                    try {
+                        result=parse(spider.categoryContent(entry.optString("type_id"),Integer.toString(page),false,new HashMap<>()));
+                        if(!result.has("class")) result.put("class",classes);
+                        JSONArray rows=result.optJSONArray("list");
+                        if(rows!=null&&rows.length()>0) return result;
+                        if(empty==null) empty=result;
+                    }catch(Exception ignored){
+                        // One unsupported group should not hide later working ones.
+                    }
                 }
+                if(empty!=null) return empty;
             }
             return home;
         }
@@ -36,11 +55,15 @@ final class RuntimeProtocol {
     }
     static JSONObject detail(Spider spider,String id) throws Exception {return parse(spider.detailContent(Collections.singletonList(id)));}
     static JSONObject play(Spider spider,String flag,String id) throws Exception {return parse(spider.playerContent(flag,id,Collections.emptyList()));}
-    /** TVBoxOSC playerContent: keep parse/jx/header for the app-side parse chain; only URL shape is validated. */
-    static JSONObject player(Spider spider,String flag,String id) throws Exception {return sanitizePlayer(parse(spider.playerContent(flag,id,Collections.emptyList())));}
-    /** TVBox spider playerContent: keep parse/jx/url/header for the app-side parse chain. */
-    static JSONObject playerJar(Spider spider,String flag,String id) throws Exception {
-        JSONObject raw=parse(spider.playerContent(flag,id,Collections.emptyList()));
+    /** TVBoxOSC playerContent: keep parse/jx/header for the app-side parse chain. */
+    static JSONObject player(Spider spider,String flag,String id) throws Exception {return player(spider,flag,id,Collections.emptyList());}
+    static JSONObject player(Spider spider,String flag,String id,List<String> vipFlags) throws Exception {
+        return sanitizePlayer(parse(spider.playerContent(flag,id,vipFlags)));
+    }
+    /** TVBox spider playerContent: forward VIP flags used by some source-specific parsers. */
+    static JSONObject playerJar(Spider spider,String flag,String id) throws Exception {return playerJar(spider,flag,id,Collections.emptyList());}
+    static JSONObject playerJar(Spider spider,String flag,String id,List<String> vipFlags) throws Exception {
+        JSONObject raw=parse(spider.playerContent(flag,id,vipFlags));
         Object url=raw.opt("url");
         if(url instanceof String){if(((String)url).length()>16384)throw new IllegalArgumentException("player url");}
         else if(url instanceof JSONArray){
