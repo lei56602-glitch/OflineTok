@@ -1,0 +1,24 @@
+name: Stage5 patch
+
+on:
+  push:
+    paths:
+      - .github/workflows/stage5-patch.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply stage5 patch
+        run: |
+          python3 tools/apply-stage5.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A app docs
+          git diff --cached --quiet || git commit -m "feat: 小李视频 preview52 第五阶段 解析结果短期缓存"
+          git push origin HEAD:main
