@@ -1,6 +1,7 @@
 package com.oflinetok.runtime;
 
-import android.content.Context;
+import android.os.Handler;
+import android.os.HandlerThread;
 
 import com.github.catvod.crawler.Spider;
 import com.quickjs.JSContext;
@@ -17,6 +18,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeoutException;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -104,35 +109,72 @@ final class QuickJsCatalog {
                 " };\n" +
                 "})();";
 
-        private final QuickJS runtime;
-        private final JSContext context;
+        private final HandlerThread worker;
+        private final Handler handler;
         private final String url;
-        private boolean closed;
+        private QuickJS runtime;
+        private JSContext context;
+        private volatile boolean closed;
 
         ScriptSpider(String source, String url, String extend, String siteKey) throws Exception {
             this.url = url;
             this.siteKey = siteKey;
-            runtime = QuickJS.createRuntimeWithEventQueue();
-            JSContext candidate = null;
+            worker = new HandlerThread("XiaoLi-QuickJS");
+            worker.start();
+            handler = new Handler(worker.getLooper());
             try {
-                candidate = runtime.createContext();
-                candidate.executeVoidScript(source, url);
-                candidate.executeVoidScript(BRIDGE, "xiaoli-quickjs-bridge.js");
-                context = candidate;
-                // Site initialization is explicit and synchronous.
-                call("init", new JSONArray().put(extend == null ? "" : extend));
+                execute(() -> {
+                    runtime = QuickJS.createRuntime();
+                    try {
+                        context = runtime.createContext();
+                        context.executeVoidScript(source, url);
+                        context.executeVoidScript(BRIDGE, "xiaoli-quickjs-bridge.js");
+                        invoke("init", new JSONArray().put(extend == null ? "" : extend));
+                    } catch (Exception | Error failure) {
+                        if (context != null) context.close();
+                        runtime.close();
+                        throw failure;
+                    }
+                    return null;
+                }, 30);
             } catch (Exception | Error failure) {
-                if (candidate != null) candidate.close();
-                runtime.close();
+                worker.quitSafely();
                 throw failure;
             }
         }
 
-        private synchronized String call(String method, JSONArray args) throws Exception {
-            if (closed) throw new IllegalStateException("JS 站源已关闭");
+        /** All native calls belong to exactly one Looper thread, which we can quit on eviction. */
+        private <T> T execute(Callable<T> operation, int seconds) throws Exception {
+            if (Thread.currentThread() == worker) return operation.call();
+            FutureTask<T> task = new FutureTask<>(operation);
+            if (!handler.post(task)) throw new IllegalStateException("JS 运行线程已退出");
+            try {
+                return task.get(seconds, TimeUnit.SECONDS);
+            } catch (TimeoutException error) {
+                task.cancel(true);
+                worker.quitSafely();
+                throw new IllegalStateException("QuickJS 执行超时", error);
+            } catch (InterruptedException error) {
+                task.cancel(true);
+                Thread.currentThread().interrupt();
+                throw error;
+            } catch (ExecutionException error) {
+                Throwable cause = error.getCause();
+                if (cause instanceof Exception exception) throw exception;
+                if (cause instanceof Error failure) throw failure;
+                throw new IllegalStateException(cause);
+            }
+        }
+
+        private String invoke(String method, JSONArray args) {
             String expression = "__xiaoliCall(" + JSONObject.quote(method) + ","
                     + JSONObject.quote(args.toString()) + ")";
-            String value = context.executeStringScript(expression, url + "#" + method);
+            return context.executeStringScript(expression, url + "#" + method);
+        }
+
+        private synchronized String call(String method, JSONArray args) throws Exception {
+            if (closed) throw new IllegalStateException("JS 站源已关闭");
+            String value = execute(() -> invoke(method, args), 20);
             if (value == null || value.length() > RuntimeProtocol.MAX_RESULT) {
                 throw new IllegalArgumentException("JS 站源数据过大或未返回 JSON");
             }
@@ -166,8 +208,17 @@ final class QuickJsCatalog {
         @Override public synchronized void destroy() {
             if (closed) return;
             closed = true;
-            context.close();
-            runtime.close();
+            try {
+                execute(() -> {
+                    if (context != null) context.close();
+                    if (runtime != null) runtime.close();
+                    return null;
+                }, 4);
+            } catch (Exception ignored) {
+                // An untrusted infinite JS loop cannot be forcibly interrupted by JNI.
+            } finally {
+                worker.quitSafely();
+            }
         }
         @Override public void close() {
             // The cached script context belongs to QuickJsCatalog, not the request handle.
