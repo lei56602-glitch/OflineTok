@@ -67,6 +67,30 @@ public final class QuickJsNativeSmokeTest {
         }
     }
 
+    @Test public void nativeBridgeRejectsCrossOriginWithoutContactingTransport() throws Exception {
+        String url="https://assets.example.invalid/short/main.js";
+        String module="import {Spider} from 'catvod';\n"
+                + "export default class Demo extends Spider {\n"
+                + "  homeContent(){let result=this.net.req('https://outside.example.invalid/private');\n"
+                + "    return {class:[],list:[{vod_id:'policy',vod_name:result.error?'blocked':'UNSAFE'}]};}\n"
+                + "}";
+        QuickJsModuleBundle bundle=QuickJsModuleBundle.prepare(url,module,u->{
+            throw new AssertionError("Unexpected dependency: "+u);
+        });
+        QuickJsHttpBridge transport=new QuickJsHttpBridge(url,request->{
+            throw new AssertionError("Denied cross-origin request reached transport");
+        });
+        QuickJsCatalog.ScriptSpider spider=new QuickJsCatalog.ScriptSpider(
+                module,url,"","same-origin-check",bundle,transport);
+        try {
+            JSONObject home=RuntimeProtocol.catalog(spider,1,"","");
+            assertEquals("blocked",home.getJSONArray("list")
+                    .getJSONObject(0).getString("vod_name"));
+        } finally {
+            spider.destroy();
+        }
+    }
+
     @Test public void scriptSupportsCatalogDetailAndPlayer() throws Exception {
         String script = "globalThis.spider={"
                 + "init(ext){this.prefix=ext;},"
