@@ -38,6 +38,10 @@ jobs:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "::error::Publishing a version tag requires stable SIGNING_KEYSTORE_BASE64 and SIGNING_PASSWORD secrets"
+            exit 1
+          fi
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export SIGNING_KEYSTORE="$RUNNER_TEMP/release.jks"
@@ -109,7 +113,7 @@ jobs:
     name: QuickJS Android JNI smoke (emulator)
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    needs: build
+    # Run in parallel with release packaging so JNI failures show up sooner.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
