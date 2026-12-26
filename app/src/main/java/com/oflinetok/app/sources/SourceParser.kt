@@ -128,6 +128,19 @@ internal object TvBoxPlay{
         return result
     }
 
+    /**
+     * TVBox parsers can be hosted by a different origin from the movie site.
+     * User-Agent / Referer are safe compatibility hints; credentials must not
+     * be forwarded to an unrelated parser/CDN by default.
+     */
+    fun scopedHeaders(headers:Map<String,String>,fromUrl:String,toUrl:String):Map<String,String>{
+        val from=SourceAddress.origin(fromUrl)
+        val to=SourceAddress.origin(toUrl)
+        if(from.isNotBlank()&&from==to)return headers
+        val transferable=setOf("user-agent","referer","accept","accept-language","range")
+        return headers.filterKeys{it.lowercase(Locale.ROOT) in transferable}
+    }
+
     /** TVBoxOSC `jsonParse()`: accepts `{"data":{"url":...}}`, `{"url":...}`, plain URL text. */
     fun jsonParse(originalUrl:String,raw:String):ParseOutcome?{
         val text=raw.trim().removePrefix("\uFEFF")
