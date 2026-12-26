@@ -121,7 +121,18 @@ internal object SourceRuntimeCodec{
     /** FongMi-compatible poster lookup: relative and nested artwork from a trusted source origin. */
     private fun cover(o:JSONObject,base:String):String=SourceArtwork.jsonCover(base,o).let{SourceAddress.request(it).orEmpty()}
     private fun array(json:JSONObject,key:String)=json.optJSONArray(key)?:JSONArray()
-    private fun rows(json:JSONObject)=array(json,"list").let{a->(0 until minOf(a.length(),500)).mapNotNull{a.optJSONObject(it)}}
+    /** CatVod usually returns list[], but some older spiders return one list{} or vod{}. */
+    private fun rows(json:JSONObject):List<JSONObject>{
+        val data=json.optJSONObject("data")
+        val value=json.opt("list")?:data?.opt("list")
+        return when(value){
+            is JSONArray->(0 until minOf(value.length(),500)).mapNotNull{value.optJSONObject(it)}
+            is JSONObject->listOf(value)
+            else->listOfNotNull(json.optJSONObject("vod"),data?.optJSONObject("vod"),
+                json.takeIf{it.has("vod_id")||it.has("vod_name")},
+                data?.takeIf{it.has("vod_id")||it.has("vod_name")}).take(1)
+        }
+    }
     fun catalog(source:MediaSource,json:JSONObject,page:Int,group:String):MediaSource{
         require(idPattern.matches(source.runtimeId)){"无效引擎站源"}
         val classes=array(json,"class")
