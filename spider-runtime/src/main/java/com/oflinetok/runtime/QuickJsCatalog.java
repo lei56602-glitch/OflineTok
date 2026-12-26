@@ -87,7 +87,7 @@ final class QuickJsCatalog {
         }
     }
 
-    private static final class ScriptSpider extends Spider {
+    static final class ScriptSpider extends Spider {
         private static final String BRIDGE =
                 "(function(){\n" +
                 " const site=globalThis.spider;\n" +
