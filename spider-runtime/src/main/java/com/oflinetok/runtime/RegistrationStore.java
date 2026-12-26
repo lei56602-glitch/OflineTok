@@ -50,6 +50,18 @@ final class RegistrationStore {
         write(id,new JSONObject().put("kind","jar").put("jar",normalized).put("api",api).put("extend",extend).put("siteKey",key.isEmpty()?id:key));
         return id;
     }
+    /** Registers a simple QuickJS site. FongMi ESM modules need a separate host implementation. */
+    synchronized String registerJs(String origin,String key,String name,String api,String extend) throws Exception {
+        origin=required(origin,8192);name=required(name,256);
+        api=QuickJsScriptPolicy.url(api);
+        if(key.length()>256||extend.length()>16000)throw new IllegalArgumentException("JS 站源参数过长");
+        String id=identity(origin,key,name,api);
+        // A new configuration may replace a script or init settings for an existing site.
+        QuickJsCatalog.remove(id);
+        write(id,new JSONObject().put("kind","js").put("api",api)
+                .put("extend",extend).put("siteKey",key.isBlank()?id:key));
+        return id;
+    }
     boolean isJar(String id){
         try{
             File data=file(id);
@@ -58,13 +70,17 @@ final class RegistrationStore {
             return "jar".equals(value.optString("kind","http"));
         }catch(Throwable e){return false;}
     }
-    synchronized void remove(String id){if(id!=null&&id.matches("[a-f0-9-]{36}")){JarCatalog.remove(id);file(id).delete();}}
+    synchronized void remove(String id){if(id!=null&&id.matches("[a-f0-9-]{36}")){JarCatalog.remove(id);QuickJsCatalog.remove(id);file(id).delete();}}
     Spider open(Context context,String id) throws Exception{
         if(id==null||!id.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("registration ID");
         File data=file(id);
         if(!data.isFile()||data.length()>200000)throw new IllegalArgumentException("not registered in this version");
         String raw=new String(Files.readAllBytes(data.toPath()),StandardCharsets.UTF_8);
         JSONObject value=new JSONObject(raw);
+        if("js".equals(value.optString("kind","http"))){
+            return new JarCatalogSpider(QuickJsCatalog.spider(id,value.getString("api"),
+                    value.optString("extend"),value.optString("siteKey",id)));
+        }
         if("jar".equals(value.optString("kind","http"))){
             return new JarCatalogSpider(JarCatalog.spider(context,id,value.getString("jar"),value.getString("api"),value.optString("extend"),value.optString("siteKey",id)));
         }
