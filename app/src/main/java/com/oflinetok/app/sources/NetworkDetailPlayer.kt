@@ -88,6 +88,7 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
     var episodeIndex by remember(row.key){mutableIntStateOf(history.getInt(row.key+":episode",0).coerceIn(0,(episodes.size-1).coerceAtLeast(0)))}
     val episode=episodes.getOrNull(episodeIndex)
     var lineIndex by remember(row.key){mutableIntStateOf(0)}
+    val failedLineUrls=remember(row.key,episodeIndex){mutableStateListOf<String>()}
     val line=episode?.lines?.getOrNull(lineIndex)?:episode?.lines?.firstOrNull()
     var episodeGroup by remember(row.key){mutableIntStateOf(episodeIndex/20)}
     var controls by remember(row.key){mutableStateOf(true)}
@@ -99,6 +100,13 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
         if(index==episodeIndex)return
         lineIndex=SourceBrowsePolicy.nextLineIndex(line?.name.orEmpty(),new)
         episodeIndex=index;episodeGroup=index/20;controls=true;interaction++
+    }
+    /** When one source fails, try each alternative at most once; keep the final error visible. */
+    fun nextLine(automatic:Boolean){
+        val current=episode?.lines?.getOrNull(lineIndex)?:return
+        if(automatic&&current.url !in failedLineUrls)failedLineUrls.add(current.url)
+        val next=SourceBrowsePolicy.nextUntriedLineIndex(episode,lineIndex,failedLineUrls.toSet())?:return
+        lineIndex=next;controls=true;interaction++
     }
     fun back(){if(fullscreen)setFullscreen(false)else onBack()}
     fun toggleFullscreen(){setFullscreen(!fullscreen);controls=true;interaction++}
@@ -116,7 +124,8 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
             if(episode!=null&&line!=null&&!line.external)key(row.key,episodeIndex,line.url){
                 NetworkVideo(row,episode,line,history,Modifier.fillMaxSize(),
                     onEnd={SourceBrowsePolicy.nextPlayableEpisodeIndex(episodeIndex,episodes)?.let{pickEpisode(it)}},
-                    onRetryLine={if(lineIndex<episode.lines.lastIndex){lineIndex++;controls=true;interaction++}},
+                    onRetryLine={nextLine(false)},
+                    onPlaybackFailure={nextLine(true)},
                     onToggleLandscape=::toggleFullscreen,landscape=fullscreen,controlsVisible=controls,
                     onToggleControls={controls=!controls;interaction++},onInteraction={interaction++},onHoldControls={hold=it;interaction++},embedded=!fullscreen)
             }else{
@@ -166,7 +175,7 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
                     LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         items(requireNotNull(episode).lines.size){i->
                             val l=requireNotNull(episode).lines[i]
-                            DetailChoice(l.name.ifBlank{"线路 "+(i+1)},i==lineIndex){lineIndex=i;controls=true;interaction++}
+                            DetailChoice(l.name.ifBlank{"线路 "+(i+1)},i==lineIndex){failedLineUrls.clear();lineIndex=i;controls=true;interaction++}
                         }
                     }
                 }
