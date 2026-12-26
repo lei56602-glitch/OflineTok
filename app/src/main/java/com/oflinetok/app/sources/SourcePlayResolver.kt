@@ -11,6 +11,20 @@ import java.util.concurrent.TimeUnit
 internal data class ResolvedStream(val url:String,val headers:Map<String,String> = emptyMap(),val via:String="")
 
 internal object SourcePlayResolver{
+    private const val CACHE_TTL_MS=120_000L
+    private data class Cached(val stream:ResolvedStream,val at:Long)
+    /** 短期解析结果缓存：短时间内切回刚解析过的线路可直接起播，失败结果不缓存。 */
+    private val cache=LinkedHashMap<String,Cached>(16,0.75f,true)
+    private fun cached(key:String):ResolvedStream?=synchronized(cache){
+        val e=cache[key]?:return null
+        if(System.currentTimeMillis()-e.at>CACHE_TTL_MS){cache.remove(key);return null}
+        e.stream
+    }
+    private fun remember(key:String,stream:ResolvedStream){synchronized(cache){
+        if(stream.url.isBlank())return
+        cache[key]=Cached(stream,System.currentTimeMillis())
+        while(cache.size>32){val it=cache.entries.iterator();if(it.hasNext()){it.next();it.remove()}else break}
+    }}
     private val client=OkHttpClient.Builder()
         .connectTimeout(8,TimeUnit.SECONDS).readTimeout(10,TimeUnit.SECONDS).callTimeout(16,TimeUnit.SECONDS)
         .followRedirects(true).followSslRedirects(false).build()
@@ -32,7 +46,15 @@ internal object SourcePlayResolver{
      * TVBoxOSC playback load chain: playerContent (`parse`/`jx`/`url`/`header`) → parser list
      * (`json:`, `parse:名称`, site `playUrl`) → type 1 JSON parse API → type 0 WebView sniffer.
      */
-    suspend fun resolve(context:Context?,source:MediaSource?,line:SourceLine,access:SourceAccess):ResolvedStream=withContext(Dispatchers.IO){
+    suspend fun resolve(context:Context?,source:MediaSource?,line:SourceLine,access:SourceAccess):ResolvedStream{
+        val key=line.url+"|"+source?.parseFlags.orEmpty().joinToString(",")
+        cached(key)?.let{return it}
+        val stream=resolveFresh(context,source,line,access)
+        remember(key,stream)
+        return stream
+    }
+
+    private suspend fun resolveFresh(context:Context?,source:MediaSource?,line:SourceLine,access:SourceAccess):ResolvedStream=withContext(Dispatchers.IO){
         val flag=line.flag.ifBlank{line.name}
         val candidate=when{
             line.url.startsWith(SourceRuntimeCodec.PREFIX)->{
