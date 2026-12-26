@@ -39,11 +39,14 @@ jobs:
       - name: Build APK
         env:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
-          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD || 'oflinetok-release-2026' }}
         run: |
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "::error::Publishing a version tag requires stable SIGNING_KEYSTORE_BASE64 and SIGNING_PASSWORD secrets"
             exit 1
+          fi
+          if [ -z "$SIGNING_KEYSTORE_BASE64" ] && [ -f signing/release.keystore.b64 ]; then
+            SIGNING_KEYSTORE_BASE64="$(cat signing/release.keystore.b64)"
           fi
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
