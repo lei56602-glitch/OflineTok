@@ -83,6 +83,10 @@ public abstract class Spider implements AutoCloseable {
         url.appendQueryParameter(name, text);
     }
 
+    /** TVBoxOSC 风格插件要求宿主在 init 之前注入能力对象（部分插件会重写并调用 super）。 */
+    public void initApi(SpiderApi api) {
+    }
+
     public void init(Context context) throws Exception {
     }
 

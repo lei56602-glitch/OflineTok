@@ -184,7 +184,8 @@ internal object SourceCatalog{
             feed.copy(playUrl=root?.optString("playUrl")?.trim().orEmpty(),parsers=parserConfig.parses,parseFlags=parserConfig.flags)
         })
         val result=mutableListOf<MediaSource>()
-        for(i in 0 until minOf(sites.length(),100)){
+        // 154 个站点的配置不罕见（jsm.json 的直连 CMS 就在第 123-139 位），不能截断到 100。
+        for(i in 0 until minOf(sites.length(),400)){
             val site=sites.optJSONObject(i)?:continue
             val title=site.optString("name").ifBlank{site.optString("key").ifBlank{"站点 ${i+1}"}}
             val sid=id+":site:"+i

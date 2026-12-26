@@ -256,6 +256,12 @@ final class JarCatalog {
                 spider.local = new Local(siteKey);
             } catch (Throwable ignored) {
             }
+            try {
+                // TVBoxOSC 风格插件（XBPQ 等）在 init 之前通过 initApi 拿宿主端口/批量请求能力。
+                spider.initApi(new com.github.catvod.crawler.SpiderApi());
+            } catch (Throwable ignored) {
+                // FongMi 风格插件不关心宿主能力对象
+            }
             spider.init(context, ext == null ? "" : ext);
             // FongMi/CatVod local proxy URLs identify their spider by siteKey.
             Method proxy = PROXIES.values().stream()
