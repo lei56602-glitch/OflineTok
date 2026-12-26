@@ -1,0 +1,176 @@
+package com.oflinetok.runtime;
+
+import android.content.Context;
+
+import com.github.catvod.crawler.Spider;
+import com.quickjs.JSContext;
+import com.quickjs.QuickJS;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+/**
+ * Embedded native QuickJS for simple, synchronous, declared "globalThis.spider" sources.
+ * No JavaScript bridge to Android Context, files, local storage or network is exposed.
+ *
+ * This is intentionally NOT FongMi's full ESM/catvod-host implementation. The
+ * advanced FongMi APIs must be ported and audited separately; unsupported JS
+ * modules report an error instead of being marked as playable.
+ */
+final class QuickJsCatalog {
+    private static final int MAX_LOADED = 12;
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(20, TimeUnit.SECONDS).followRedirects(false)
+            .followSslRedirects(false).build();
+
+    private static final LinkedHashMap<String, ScriptSpider> SPIDERS = new LinkedHashMap<>(16, 0.75f, true);
+
+    private QuickJsCatalog() {}
+
+    static synchronized Spider spider(String id, String url, String ext, String siteKey) throws Exception {
+        ScriptSpider cached = SPIDERS.get(id);
+        if (cached != null) return cached;
+        String source = download(QuickJsScriptPolicy.url(url));
+        ScriptSpider created = new ScriptSpider(source, url, ext, siteKey);
+        if (SPIDERS.size() >= MAX_LOADED) {
+            Map.Entry<String, ScriptSpider> oldest = SPIDERS.entrySet().iterator().next();
+            SPIDERS.remove(oldest.getKey());
+            oldest.getValue().destroy();
+        }
+        SPIDERS.put(id, created);
+        return created;
+    }
+
+    static synchronized void remove(String id) {
+        ScriptSpider spider = SPIDERS.remove(id);
+        if (spider != null) spider.destroy();
+    }
+
+    private static String download(String url) throws Exception {
+        Request request = new Request.Builder().url(url)
+                .header("Accept", "text/javascript,application/javascript,text/plain")
+                .header("User-Agent", "XiaoLiVideo/3.0 (QuickJS)").build();
+        try (Response response = CLIENT.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) {
+                throw new IllegalStateException("JS 规则文件下载失败（HTTP " + response.code() + "）");
+            }
+            ResponseBody body = response.body();
+            if (body.contentLength() > QuickJsScriptPolicy.MAX_SOURCE_BYTES) {
+                throw new IllegalArgumentException("JS 规则文件过大");
+            }
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            try (InputStream input = body.byteStream()) {
+                byte[] buffer = new byte[8192];
+                for (int read; (read = input.read(buffer)) != -1; ) {
+                    if (output.size() + read > QuickJsScriptPolicy.MAX_SOURCE_BYTES) {
+                        throw new IllegalArgumentException("JS 规则文件超过 256 KiB");
+                    }
+                    output.write(buffer, 0, read);
+                }
+            }
+            return QuickJsScriptPolicy.source(output.toString(StandardCharsets.UTF_8.name()));
+        }
+    }
+
+    private static final class ScriptSpider extends Spider {
+        private static final String BRIDGE =
+                "(function(){\n" +
+                " const site=globalThis.spider;\n" +
+                " if(!site || typeof site!=='object' || typeof site.homeContent!=='function')\n" +
+                "   throw new Error('JS 站源需要 globalThis.spider.homeContent');\n" +
+                " globalThis.__xiaoliCall=function(method,argsJson){\n" +
+                "   const fn=site[method];\n" +
+                "   if(typeof fn!=='function')return JSON.stringify(method==='homeContent'?{class:[],list:[]}:{list:[]});\n" +
+                "   const result=fn.apply(site,JSON.parse(argsJson));\n" +
+                "   if(result && typeof result.then==='function')throw new Error('异步 JavaScript 站源尚未支持');\n" +
+                "   const json=typeof result==='string'?result:JSON.stringify(result);\n" +
+                "   if(typeof json!=='string')throw new Error('JS 站源没有返回 JSON');\n" +
+                "   return json;\n" +
+                " };\n" +
+                "})();";
+
+        private final QuickJS runtime;
+        private final JSContext context;
+        private final String url;
+        private boolean closed;
+
+        ScriptSpider(String source, String url, String extend, String siteKey) throws Exception {
+            this.url = url;
+            this.siteKey = siteKey;
+            runtime = QuickJS.createRuntimeWithEventQueue();
+            JSContext candidate = null;
+            try {
+                candidate = runtime.createContext();
+                candidate.executeVoidScript(source, url);
+                candidate.executeVoidScript(BRIDGE, "xiaoli-quickjs-bridge.js");
+                context = candidate;
+                // Site initialization is explicit and synchronous.
+                call("init", new JSONArray().put(extend == null ? "" : extend));
+            } catch (Exception | Error failure) {
+                if (candidate != null) candidate.close();
+                runtime.close();
+                throw failure;
+            }
+        }
+
+        private synchronized String call(String method, JSONArray args) throws Exception {
+            if (closed) throw new IllegalStateException("JS 站源已关闭");
+            String expression = "__xiaoliCall(" + JSONObject.quote(method) + ","
+                    + JSONObject.quote(args.toString()) + ")";
+            String value = context.executeStringScript(expression, url + "#" + method);
+            if (value == null || value.length() > RuntimeProtocol.MAX_RESULT) {
+                throw new IllegalArgumentException("JS 站源数据过大或未返回 JSON");
+            }
+            return value;
+        }
+
+        @Override public String homeContent(boolean filter) throws Exception {
+            return call("homeContent", new JSONArray().put(filter));
+        }
+        @Override public String homeVideoContent() throws Exception {
+            return call("homeVideoContent", new JSONArray());
+        }
+        @Override public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> ext) throws Exception {
+            return call("categoryContent", new JSONArray().put(tid).put(pg).put(filter).put(new JSONObject(ext)));
+        }
+        @Override public String detailContent(List<String> ids) throws Exception {
+            return call("detailContent", new JSONArray().put(new JSONArray(ids)));
+        }
+        @Override public String searchContent(String key, boolean quick) throws Exception {
+            return searchContent(key, quick, "1");
+        }
+        @Override public String searchContent(String key, boolean quick, String pg) throws Exception {
+            return call("searchContent", new JSONArray().put(key).put(quick).put(pg));
+        }
+        @Override public String playerContent(String flag, String id, List<String> vipFlags) throws Exception {
+            return call("playerContent", new JSONArray().put(flag).put(id).put(new JSONArray(vipFlags)));
+        }
+        @Override public String liveContent(String url) throws Exception {
+            return call("liveContent", new JSONArray().put(url));
+        }
+        @Override public synchronized void destroy() {
+            if (closed) return;
+            closed = true;
+            context.close();
+            runtime.close();
+        }
+        @Override public void close() {
+            // The cached script context belongs to QuickJsCatalog, not the request handle.
+        }
+    }
+}
