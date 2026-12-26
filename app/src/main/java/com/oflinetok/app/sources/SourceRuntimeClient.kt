@@ -145,7 +145,12 @@ internal object SourceRuntimeCodec{
         return Triple(id,flag,remote)
     }
     fun detail(item:SourceMedia,runtimeId:String,json:JSONObject,origin:String=""):SourceMedia{
-        val row=rows(json).firstOrNull{field(it,"vod_id","id")==item.remoteId}
+        val matches=rows(json)
+        // Some FongMi/TVBox spiders return a single detail object without vod_id,
+        // or normalize the detail identifier differently from the catalog entry.
+        // Only accept this fallback when the response contains exactly one item.
+        val row=matches.firstOrNull{field(it,"vod_id","id")==item.remoteId}
+            ?:matches.singleOrNull()
             ?:error("引擎没有返回匹配的影视详情")
         val flags=field(row,"vod_play_from").split("$$$")
         val streams=field(row,"vod_play_url").split("$$$")
