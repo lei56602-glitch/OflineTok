@@ -61,8 +61,9 @@ final class JarCatalog {
         if (jar == null) return null;
         String[] parts = jar.split(";md5;", 2);
         String url = parts[0].trim();
-        String md5 = parts.length > 1 ? parts[1].trim().toLowerCase(Locale.ROOT) : "";
-        if (!md5.isEmpty() && !md5.matches("[a-f0-9]{32}")) {
+        String md5 = parts.length > 1 ? parts[1].trim() : "";
+        if (md5.matches("[a-fA-F0-9]{32}")) md5 = md5.toLowerCase(Locale.ROOT);
+        else if (!md5.isEmpty()) {
             HttpUrl checksumUrl = HttpUrl.parse(md5);
             if (checksumUrl == null || !checksumUrl.isHttps() || !checksumUrl.username().isEmpty()
                     || !checksumUrl.password().isEmpty() || checksumUrl.fragment() != null) return null;
