@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.Collections;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.HttpUrl;
 
@@ -20,6 +21,7 @@ final class QuickJsModuleBundle {
     static final int MAX_MODULES = 12;
     static final int MAX_TOTAL_BYTES = 1024 * 1024;
     static final int MAX_DEPTH = 6;
+    static final int MODULE_FETCH_BUDGET_SECONDS = 35;
 
     // Intentionally minimal compatibility contract, independently written.
     // FongMi's catvod:host, net, proxy, async operations, etc. are NOT provided.
@@ -58,12 +60,14 @@ final class QuickJsModuleBundle {
         String origin=QuickJsScriptPolicy.url(url);
         LinkedHashMap<String, String> sources = new LinkedHashMap<>();
         sources.put("catvod",CATVOD);
-        load(origin,origin,source,fetcher,sources,0,new int[]{CATVOD.getBytes(StandardCharsets.UTF_8).length});
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(MODULE_FETCH_BUDGET_SECONDS);
+        load(origin,origin,source,fetcher,sources,0,new int[]{CATVOD.getBytes(StandardCharsets.UTF_8).length},deadline);
         return new QuickJsModuleBundle(origin,sources);
     }
 
     private static void load(String url,String root,String source,Fetcher fetcher,
-            LinkedHashMap<String,String> sources,int depth,int[] bytes) throws Exception {
+            LinkedHashMap<String,String> sources,int depth,int[] bytes,long deadline) throws Exception {
+        if(System.nanoTime()-deadline>=0)throw new IllegalStateException("JS 模块下载总时间超限");
         if(depth>MAX_DEPTH)throw new IllegalArgumentException("JS 模块依赖层级过深");
         if(sources.containsKey(url))return;
         source=QuickJsScriptPolicy.text(source);
@@ -82,7 +86,9 @@ final class QuickJsModuleBundle {
             String name=match.group(2);
             String dependency=resolve(root,url,name);
             if(!"catvod".equals(dependency)&&!sources.containsKey(dependency)) {
-                load(dependency,root,fetcher.get(dependency),fetcher,sources,depth+1,bytes);
+                String loaded=fetcher.get(dependency);
+                if(System.nanoTime()-deadline>=0)throw new IllegalStateException("JS 模块下载总时间超限");
+                load(dependency,root,loaded,fetcher,sources,depth+1,bytes,deadline);
             }
         }
     }
