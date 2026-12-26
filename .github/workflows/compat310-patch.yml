@@ -1,0 +1,29 @@
+name: Compat310 Patch
+on:
+  push:
+    paths:
+      - "tools/compat310.patch.gz.b64"
+      - ".github/workflows/compat310-patch.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply 3.1.0 node runtime and webparse patch
+        run: |
+          base64 -d tools/compat310.patch.gz.b64 | gunzip > /tmp/compat310.patch
+          git apply /tmp/compat310.patch
+          chmod +x tools/publish-runtime.sh || true
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "feat: 小李视频 3.1.0 接入 FongMi Node.js 运行时、webParse 网页解析与 node 站源"
+          git push origin HEAD:main

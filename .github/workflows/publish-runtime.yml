@@ -14,23 +14,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Re-sign FongMi Python runtime module with XiaoLiVideo key
+      - name: Re-sign FongMi runtime modules with XiaoLiVideo key
         run: |
           set -euo pipefail
           echo "$(cat signing/release.keystore.b64)" | base64 -d > "$RUNNER_TEMP/release.jks"
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           BT="$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           mkdir -p out
-          for abi in arm64-v8a armeabi-v7a; do
-            curl -fsSL --retry 3 -m 600 -o "out/src-$abi.apk" \
-              "https://github.com/FongMi/Release/releases/download/module/runtime-python-1.1.5-$abi.apk"
-            "$BT/zipalign" -p -f 4 "out/src-$abi.apk" "out/aligned-$abi.apk"
-            "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
-              --ks-pass pass:oflinetok-release-2026 --key-pass pass:oflinetok-release-2026 \
-              --ks-key-alias oflinetok \
-              --out "out/runtime-python-1.1.5-$abi.apk" "out/aligned-$abi.apk"
-            "$BT/apksigner" verify --print-certs "out/runtime-python-1.1.5-$abi.apk" | grep -i 'SHA-256'
-            rm -f "out/src-$abi.apk" "out/aligned-$abi.apk"
+          for spec in "python 1.1.5" "nodejs 1.0.9"; do
+            set -- $spec
+            id="$1"; ver="$2"
+            for abi in arm64-v8a armeabi-v7a; do
+              curl -fsSL --retry 3 -m 600 -o "out/src-$id-$abi.apk" \
+                "https://github.com/FongMi/Release/releases/download/module/runtime-$id-$ver-$abi.apk"
+              "$BT/zipalign" -p -f 4 "out/src-$id-$abi.apk" "out/aligned-$id-$abi.apk"
+              "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
+                --ks-pass pass:oflinetok-release-2026 --key-pass pass:oflinetok-release-2026 \
+                --ks-key-alias oflinetok \
+                --out "out/runtime-$id-$ver-$abi.apk" "out/aligned-$id-$abi.apk"
+              "$BT/apksigner" verify --print-certs "out/runtime-$id-$ver-$abi.apk" | grep -i 'SHA-256'
+              rm -f "out/src-$id-$abi.apk" "out/aligned-$id-$abi.apk"
+            done
           done
 
       - name: Publish runtime-module release
@@ -39,6 +43,9 @@ jobs:
           tag_name: runtime-module
           name: 运行时模块（小李视频签名）
           body: |
-            FongMi Python 运行时模块，已用小李视频发布密钥重新签名。
-            下载安装后，在 小李视频 → 播放源 → 管理播放源 → 「安装Python引擎」使用。
-          files: out/runtime-python-1.1.5-*.apk
+            FongMi Python / Node.js 运行时模块，已用小李视频发布密钥重新签名。
+            Python：小李视频 → 播放源 → 管理播放源 → 「安装Python引擎」。
+            Node.js：同一位置点「安装Node.js引擎」，供 node: 开头的站源使用。
+          files: |
+            out/runtime-python-1.1.5-*.apk
+            out/runtime-nodejs-1.0.9-*.apk
