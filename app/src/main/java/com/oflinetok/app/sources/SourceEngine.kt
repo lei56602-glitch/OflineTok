@@ -31,6 +31,9 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
         }
         fun site(site:JSONObject):SourceEngine{
             val api=site.optString("api").trim()
+            // FongMi chooses a JavaScript loader when api names a .js module.
+            // Mark it explicitly instead of mistaking the script URL for a CMS API.
+            if(site.optInt("type",-1)==3&&SourceFormat.byName(api)==SourceFormat.Type.JS)return JavaScript
             val ext=site.optJSONObject("ext")
             val declared=ext?.optString("format").orEmpty().lowercase(Locale.ROOT)
             when(api.lowercase(Locale.ROOT)){
