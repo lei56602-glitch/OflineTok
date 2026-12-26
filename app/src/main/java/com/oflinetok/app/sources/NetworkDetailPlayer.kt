@@ -103,9 +103,10 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
     }
     /** When one source fails, try each alternative at most once; keep the final error visible. */
     fun nextLine(automatic:Boolean){
-        val current=episode?.lines?.getOrNull(lineIndex)?:return
+        val currentEpisode=episode?:return
+        val current=currentEpisode.lines.getOrNull(lineIndex)?:return
         if(automatic&&current.url !in failedLineUrls)failedLineUrls.add(current.url)
-        val next=SourceBrowsePolicy.nextUntriedLineIndex(episode,lineIndex,failedLineUrls.toSet())?:return
+        val next=SourceBrowsePolicy.nextUntriedLineIndex(currentEpisode,lineIndex,failedLineUrls.toSet())?:return
         lineIndex=next;controls=true;interaction++
     }
     fun back(){if(fullscreen)setFullscreen(false)else onBack()}
