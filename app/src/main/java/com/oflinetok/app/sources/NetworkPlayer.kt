@@ -209,7 +209,8 @@ private fun EpisodeSelector(count:Int,selectedPage:Int,modifier:Modifier=Modifie
 @Composable
 internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,history:android.content.SharedPreferences,modifier:Modifier,
     onEnd:()->Unit,onRetryLine:()->Unit,onToggleLandscape:()->Unit,landscape:Boolean,
-    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit,embedded:Boolean=false){
+    controlsVisible:Boolean,onToggleControls:()->Unit,onInteraction:()->Unit,onHoldControls:(Boolean)->Unit,embedded:Boolean=false,
+    onPlaybackFailure:()->Unit={}){
     val context=LocalContext.current
     val access by produceState<SourceAccess?>(null,row.sourceId){value=withContext(Dispatchers.IO){SourceAccessStore(context).get(row.sourceId)}}
     val sourceAccess=access
@@ -248,6 +249,9 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     val toggleControls by rememberUpdatedState(onToggleControls)
     val interactionCallback by rememberUpdatedState(onInteraction)
     val holdCallback by rememberUpdatedState(onHoldControls)
+    val failureCallback by rememberUpdatedState(onPlaybackFailure)
+    // FongMi-style bounded failover is owned by the parent episode, never by the decoder.
+    LaunchedEffect(failed,playUrl,live){if(failed&&!live)failureCallback()}
     var speed by remember{mutableFloatStateOf(1f)}
     var aspect by remember{mutableStateOf("原始比例")}
     var settings by remember{mutableStateOf(false)}
@@ -298,6 +302,13 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
         }
     }
     AutoDecodeWatchdog(exo,!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat&&playing&&ready,line.url){rememberPosition();autoFallback=true}
+    // A stalled first frame should eventually surface a recoverable line failure.
+    LaunchedEffect(playUrl,ready,failed,playing,live){
+        if(!live&&playing&&!ready&&!failed){
+            delay(35000)
+            if(!ready&&!failed)failed=true
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){playing=false}
     LaunchedEffect(playing,exo,vlc){exo?.playWhenReady=playing;vlc?.setPlaying(playing)}
     LaunchedEffect(speed,aspect,exo,vlc){if(!live){exo?.setPlaybackSpeed(speed);vlc?.setPlaybackRate(speed)};vlc?.setDisplayMode(aspect)}
