@@ -1,0 +1,23 @@
+name: Cleanup preview50 helpers
+
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup-preview50.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove temporary preview50 helper files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/cleanup-preview50.yml .github/workflows/stage3-patch.yml .github/preview50-trigger tools/apply-stage3.py || true
+          git diff --cached --quiet || git commit -m "chore: 清理 preview50 临时构建辅助文件"
+          git push origin HEAD:main || true
