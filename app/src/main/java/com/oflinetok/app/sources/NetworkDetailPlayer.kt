@@ -47,17 +47,17 @@ private fun activityOf(context:Context):Activity?=
 /** User-requested fullscreen and natural device rotation are independent. All orientations
  * use the same player composition; changing dimensions does not restart the stream. */
 @Composable
-private fun rememberSourceFullscreen():Pair<Boolean,(Boolean)->Unit>{
+private fun rememberSourceFullscreen(portrait:Boolean=false):Pair<Boolean,(Boolean)->Unit>{
     val context=LocalContext.current
     val activity=remember(context){activityOf(context)}
     val prior=remember(activity){activity?.requestedOrientation?:ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED}
-    var fullscreen by remember{mutableStateOf(false)}
+    var fullscreen by remember{mutableStateOf(portrait)}
     DisposableEffect(activity){
         onDispose{activity?.requestedOrientation=prior}
     }
     val set:(Boolean)->Unit={enabled->
         fullscreen=enabled
-        activity?.requestedOrientation=if(enabled)ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else prior
+        activity?.requestedOrientation=if(enabled)if(portrait)ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else prior
     }
     return fullscreen to set
 }
@@ -94,7 +94,8 @@ internal fun VodDetailPlayer(request:NetworkPlayRequest,onBack:()->Unit,onFavori
     var controls by remember(row.key){mutableStateOf(true)}
     var hold by remember{mutableStateOf(false)}
     var interaction by remember{mutableIntStateOf(0)}
-    val (fullscreen,setFullscreen)=rememberSourceFullscreen()
+    // 短剧默认竖屏全屏播放；其余类型保持横屏全屏。
+    val (fullscreen,setFullscreen)=rememberSourceFullscreen(item.kind==SourceKind.Drama)
     fun pickEpisode(index:Int){
         val new=episodes.getOrNull(index)?:return
         if(index==episodeIndex)return
