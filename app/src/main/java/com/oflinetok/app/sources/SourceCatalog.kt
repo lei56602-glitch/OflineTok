@@ -209,9 +209,9 @@ internal object SourceCatalog{
             // TVBox spider JAR sites (type 3 / csp_*): run the configuration's spider package in the private engine process.
             val siteApi=site.optString("api").trim()
             val siteJar=site.optString("jar").trim().ifBlank{root?.optString("spider").orEmpty().trim()}
-            // Simple QuickJS script sites use the same private catalog protocol as CatVod.
-            // Unsupported FongMi ESM modules report a failure; they are never misread as CMS.
-            if(context!=null&&site.optInt("type",-1)==3&&SourceFormat.byName(siteApi)==SourceFormat.Type.JS){
+            // FongMi BaseLoader.isJs() 只看 api 是否 .js/.mjs，不看 type：
+            // 有些配置省略 type 或写 0/1。这类站源走内置 QuickJS，不能被误当成 CMS 接口。
+            if(context!=null&&SourceImportRules.isJsApi(siteApi)){
                 val jsUrl=resolve(base,siteApi)
                 val extRaw=site.opt("ext")
                 val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}
@@ -230,6 +230,16 @@ internal object SourceCatalog{
                 val bound=runCatching{SourceRuntimeClient.registerJar(context,entry,siteJar,siteApi,extValue)}
                 result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,notice=it.localizedMessage?:"插件站源未返回有效目录",url=siteJar.substringBefore(";md5;"))}
                     .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
+            if(siteApi.startsWith("node:",true)){
+                result.add(pending(title,sid,inferred,"该站点使用 Node.js（node:）脚本接口，当前版本没有内置 Node.js 运行时。",origin=url)
+                    .copy(stationKey=stationKey,engine=SourceEngine.OtherPlugin,playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
+            if(engine==SourceEngine.Csp&&siteJar.isBlank()){
+                result.add(pending(title,sid,inferred,"该站点是 TVBox 插件站源（$siteApi），但配置里没有提供 spider 插件 jar 文件。",origin=url)
+                    .copy(stationKey=stationKey,engine=SourceEngine.Csp,playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
                 continue
             }
             if(engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)){
