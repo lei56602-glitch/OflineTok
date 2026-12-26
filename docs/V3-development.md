@@ -50,3 +50,6 @@
 
 
 预览版40（FongMi / TVBox 接口兼容第三阶段）：继续保留小李视频 Compose 界面、本地相册与隐私空间。导入预览现在将带有效 spider JAR（含相对 jar 路径）的 csp_XBPQ、其他 CSP 分类为「待验证」，而非错误地标记「完全不支持」；Python/JS 没有适配运行时的站点仍提示无法执行。JAR 引擎支持 FongMi `jar;md5;https://…` 校验地址：HTTPS 获取最大128字节原文、核验32位 MD5，失败则拒绝不受校验的 JAR；保留大小写敏感的校验路径。目录、详情读取兼容 CatVod `list[]`、单个 `list{}`、`data.list[]` 和单对象详情。播放器跨域解析 API、嗅探和播放地址变更时仅传递无凭证的 User-Agent/Referer 等兼容请求头，Cookie/Authorization 等不会默认泄漏到第三方解析站。新增 XBPQ、远程MD5声明、跨域请求头及详情单元测试。阶段三不是 Python/QuickJS/Guard 的完整运行时移植；真实短剧播放及封面需要在用户有权访问的网络和 Android 真机上逐站点验证；正式主分支合并以 CI 验证为条件。
+
+ 
+预览版41（FongMi 播放源兼容第四阶段）：针对多 JAR/多站点内置播放源，私有 :catalog 进程的 CatVod /proxy 现在按 siteKey 选择确切的 JAR Proxy 类；多个 JAR 共存时不再遍历所有代理实现，重复站点键映射到不同代理时直接拒绝歧义路由，避免错误切线或跨站转发。loopback 请求头不能覆盖 URL 的 siteKey。TVBox 配置的 `spider`、`jar`、`ext`、`url`、`wallpaper` 等相对路径改为按 JSON 字段解析，兼容 `./`、`../` 和相对 MD5 校验文件；不再对配置文本全局替换，保证影视名称、描述、脚本字符串和已有的绝对地址不被改坏。XBPQ HTTPS/HTTP 规则地址最多 4 次安全跳转、最多 64KB，规则非空且需是有效 JSON，失败展示错误而不再静默交给 spider.init 错误输入。已增加本地代理路由及 TVBox 相对路径单元测试，CI 包含配置路径回归测试。此次是内部 FongMi 兼容改进，不是 QuickJS/Python/Guard 原生模块全部移植；第三方实时短剧、封面和选集仍需真机与授权网络源验证。未修改本地视频、相册或隐私空间。
