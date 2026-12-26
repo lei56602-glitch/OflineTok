@@ -30,6 +30,8 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --tests "*RecoveryPolicyTest" --tests "*NetworkPlaybackProfileTest" --tests "*PhotoPreviewSizeTest" --tests "*SourceImportRulesTest" --tests "*SourcePayloadTest" --tests "*SourcePluginManifestTest" --tests "*LibraryCatalogTest" --tests "*SourceBrowsePolicyTest" --tests "*SourceEngineTest" --tests "*SourceAddressTest" --tests "*SourceRuntimeCodecTest" --tests "*TvBoxPlayTest" --tests "*SourceLocalPathTest" --tests "*SourceConfigPathsTest" --tests "*SourceRuntimeCodecTest" --tests "*SourceArtworkTest" --no-daemon
           ./gradlew :spider-runtime:testDebugUnitTest --no-daemon
+          # Compile device-only native JNI smoke tests; GitHub runner has no ARM device.
+          ./gradlew :spider-runtime:assembleDebugAndroidTest --no-daemon
 
       - name: Build APK
         env:
