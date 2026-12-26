@@ -38,12 +38,22 @@ jobs:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]] && [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "::error::Publishing a version tag requires stable SIGNING_KEYSTORE_BASE64 and SIGNING_PASSWORD secrets"
+            exit 1
+          fi
           if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
             echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
             export SIGNING_KEYSTORE="$RUNNER_TEMP/release.jks"
           fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "APK signing: persistent release keystore configured" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::No persistent release keystore configured; debug signing may prevent upgrading older installed builds"
+            echo "APK signing: temporary debug key (upgrade compatibility NOT verified)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           VERSION="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
           test -n "$VERSION"
           APK_NAME="小李视频-${VERSION}.apk"
@@ -66,6 +76,16 @@ jobs:
             done
           done
 
+      - name: Check APK signature fingerprint for upgrade compatibility
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner | sort -V | tail -1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK_NAME" | tee "$RUNNER_TEMP/apk-signing-check.txt"
+          grep -E 'certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signing-check.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "An APK only updates an installed app if package name and certificate fingerprint match." >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APK_ARTIFACT }}
@@ -86,3 +106,57 @@ jobs:
         with:
           files: ${{ env.APK_NAME }}
           body_path: notes.md
+
+  # Execute JNI instead of merely compiling it. Google APIs API-35 x86_64
+  # emulator may translate ARM native libraries; this is not a physical ARM test.
+  quickjs-native-smoke:
+    name: QuickJS Android JNI smoke (emulator)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    # Run in parallel with release packaging so JNI failures show up sooner.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM for Android emulator
+        run: |
+          if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            ls -l /dev/kvm
+          else
+            echo "::warning::KVM device unavailable. Emulator may start slowly or fail."
+          fi
+
+      - name: Boot Android 15 and execute native QuickJS tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          emulator-boot-timeout: 600
+          script: |
+            chmod +x gradlew
+            adb shell getprop ro.product.cpu.abilist
+            ./gradlew :spider-runtime:connectedDebugAndroidTest --no-daemon --stacktrace
+
+      - name: Publish Android JNI test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quickjs-jni-test-results-${{ github.run_number }}
+          if-no-files-found: ignore
+          path: |
+            spider-runtime/build/outputs/androidTest-results/connected/
+            spider-runtime/build/reports/androidTests/connected/
