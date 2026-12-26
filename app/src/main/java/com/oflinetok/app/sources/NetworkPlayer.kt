@@ -245,6 +245,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     val compat=if(needsScopedEngine)false else if(u.scheme in setOf("rtmp","rtmps","udp","rtp","srt"))true else profile.usesVlc(autoCompat,autoFallback)
     var playing by remember(line.url){mutableStateOf(true)}
     var failed by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
+    var failureCode by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf("")}
     var ready by remember(line.url,compat,requestedMode,profile.engine,profile.render){mutableStateOf(false)}
     val toggleControls by rememberUpdatedState(onToggleControls)
     val interactionCallback by rememberUpdatedState(onInteraction)
@@ -290,7 +291,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
                 if(state==Player.STATE_ENDED&&!live){history.edit().remove(resumeKey).apply();endCallback()}
             }
             override fun onPlayerError(error:PlaybackException){
-                if(!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else failed=true
+                if(!needsScopedEngine&&profile.engine==NetworkEngine.Auto&&requestedMode==DecodeMode.Auto&&!compat){rememberPosition();autoFallback=true}else{failureCode=error.errorCodeName;failed=true}
             }
         }
         exo?.addListener(listener)
@@ -306,7 +307,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
     LaunchedEffect(playUrl,ready,failed,playing,live){
         if(!live&&playing&&!ready&&!failed){
             delay(35000)
-            if(!ready&&!failed)failed=true
+            if(!ready&&!failed){failureCode="STARTUP_TIMEOUT";failed=true}
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP){playing=false}
@@ -335,6 +336,7 @@ internal fun NetworkVideo(row:NetworkItem,episode:SourceEpisode,line:SourceLine,
         if(!playing&&!failed&&controlsVisible)IconButton(onClick={playing=true}){Icon(Icons.Filled.PlayArrow,"播放",tint=Color.White,modifier=Modifier.size(48.dp))}
         if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
             Text("当前解码方式或线路无法播放",color=Color.White)
+            if(failureCode.isNotBlank())Text("故障类型："+failureCode,color=Color(0xFFCDD7DF),style=MaterialTheme.typography.labelMedium)
             TextButton(onClick={decodeDialog=true}){Text("更多 · 播放设置")}
             Button(onClick=onRetryLine){Text("切换线路")}
         }
