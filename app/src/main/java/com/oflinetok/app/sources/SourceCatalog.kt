@@ -124,15 +124,17 @@ internal object SourceCatalog{
                 SourceAddress.resolve(base,checksum)?.toString()?:checksum else checksum
             return absolute+";md5;"+hash
         }
-        fun transform(value:Any?):Any?=when(value){
-            is String->resolveValue(value)
+        val pathFields=setOf("spider","jar","ext","api","url","wallpaper","logo","src",
+            "cover","image","epg","playurl","siteurl","logourl","logo_template","logotemplate")
+        fun transform(value:Any?,field:String=""):Any?=when(value){
+            is String->if(field.lowercase() in pathFields)resolveValue(value)else value
             is JSONObject->{
                 val keys=value.keys().asSequence().toList()
-                keys.forEach{key->value.put(key,transform(value.opt(key)))}
+                keys.forEach{key->value.put(key,transform(value.opt(key),key))}
                 value
             }
             is JSONArray->{
-                for(i in 0 until value.length())value.put(i,transform(value.opt(i)))
+                for(i in 0 until value.length())value.put(i,transform(value.opt(i),field))
                 value
             }
             else->value
