@@ -51,6 +51,7 @@ final class JarCatalog {
     // Route each /proxy request to the JAR that owns its siteKey, not a random loaded plugin.
     private static final ConcurrentHashMap<String, Method> SITE_PROXIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> REGISTRATION_SITES = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> AMBIGUOUS_PROXY_KEYS = ConcurrentHashMap.newKeySet();
 
     private JarCatalog() {
     }
@@ -260,7 +261,12 @@ final class JarCatalog {
             Method proxy = PROXIES.values().stream()
                     .filter(m -> m.getDeclaringClass().getClassLoader() == loader)
                     .findFirst().orElse(null);
-            if (proxy != null) SITE_PROXIES.put(siteKey, proxy);
+            if (proxy != null && !AMBIGUOUS_PROXY_KEYS.contains(siteKey)) {
+                SITE_PROXIES.merge(siteKey, proxy, (existing, incoming) -> {
+                    if (existing != incoming) AMBIGUOUS_PROXY_KEYS.add(siteKey);
+                    return existing;
+                });
+            }
             REGISTRATION_SITES.put(id, siteKey);
             SPIDERS.put(id, spider);
             return spider;
@@ -271,7 +277,10 @@ final class JarCatalog {
         HOSTS.remove(id);
         Spider spider = SPIDERS.remove(id);
         String siteKey = REGISTRATION_SITES.remove(id);
-        if (siteKey != null && !REGISTRATION_SITES.containsValue(siteKey)) SITE_PROXIES.remove(siteKey);
+        if (siteKey != null && !REGISTRATION_SITES.containsValue(siteKey)) {
+            SITE_PROXIES.remove(siteKey);
+            AMBIGUOUS_PROXY_KEYS.remove(siteKey);
+        }
         if (spider != null) {
             try {
                 spider.destroy();
@@ -282,12 +291,19 @@ final class JarCatalog {
 
     /** Never route site-keyed traffic through unrelated plugin proxy handlers. */
     static Object[] proxy(Map<String, String> params) {
+        return routeProxy(params, SITE_PROXIES, PROXIES, AMBIGUOUS_PROXY_KEYS);
+    }
+
+    /** Factored out so multi-plugin and duplicate-site routing can be tested offline. */
+    static Object[] routeProxy(Map<String, String> params, Map<String, Method> siteMethods,
+            Map<String, Method> allMethods, java.util.Set<String> ambiguousKeys) {
         String siteKey = params.get("siteKey");
         if (siteKey != null && !siteKey.isBlank()) {
-            return proxyInvoke(SITE_PROXIES.get(siteKey), params);
+            if (ambiguousKeys.contains(siteKey)) return null;
+            return proxyInvoke(siteMethods.get(siteKey), params);
         }
         // Legacy proxy URLs without a site key can only select an unambiguous handler.
-        return PROXIES.size() == 1 ? proxyInvoke(PROXIES.values().iterator().next(), params) : null;
+        return allMethods.size() == 1 ? proxyInvoke(allMethods.values().iterator().next(), params) : null;
     }
 
     private static Object[] proxyInvoke(Method method, Map<String, String> params) {
