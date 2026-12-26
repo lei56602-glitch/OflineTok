@@ -41,6 +41,7 @@ import okhttp3.ResponseBody;
 final class QuickJsCatalog {
     private static final int MAX_LOADED = 12;
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .dns(QuickJsHttpBridge.publicDns())
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS).followRedirects(false)
             .followSslRedirects(false).build();
@@ -74,6 +75,7 @@ final class QuickJsCatalog {
     }
 
     private static String download(String url) throws Exception {
+        QuickJsHttpBridge.allowedUrl(url, url);
         Request request = new Request.Builder().url(url)
                 .header("Accept", "text/javascript,application/javascript,text/plain")
                 .header("User-Agent", "XiaoLiVideo/3.0 (QuickJS)").build();
