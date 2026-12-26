@@ -6,6 +6,7 @@ import android.os.HandlerThread;
 import com.github.catvod.crawler.Spider;
 import com.quickjs.JSContext;
 import com.quickjs.QuickJS;
+import com.quickjs.XiaoLiModuleContext;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -50,8 +51,13 @@ final class QuickJsCatalog {
     static synchronized Spider spider(String id, String url, String ext, String siteKey) throws Exception {
         ScriptSpider cached = SPIDERS.get(id);
         if (cached != null) return cached;
-        String source = download(QuickJsScriptPolicy.url(url));
-        ScriptSpider created = new ScriptSpider(source, url, ext, siteKey);
+        String approved=QuickJsScriptPolicy.url(url);
+        String source=download(approved);
+        // Dependency modules are fetched before entering native QuickJS, never
+        // from a JNI callback. Reject non-allowlisted CatVod host modules.
+        QuickJsModuleBundle bundle=QuickJsModuleBundle.isModule(source)
+                ?QuickJsModuleBundle.prepare(approved,source,QuickJsCatalog::download):null;
+        ScriptSpider created = new ScriptSpider(source, approved, ext, siteKey, bundle);
         if (SPIDERS.size() >= MAX_LOADED) {
             Map.Entry<String, ScriptSpider> oldest = SPIDERS.entrySet().iterator().next();
             SPIDERS.remove(oldest.getKey());
@@ -88,7 +94,7 @@ final class QuickJsCatalog {
                     output.write(buffer, 0, read);
                 }
             }
-            return QuickJsScriptPolicy.source(output.toString(StandardCharsets.UTF_8.name()));
+            return QuickJsScriptPolicy.text(output.toString(StandardCharsets.UTF_8.name()));
         }
     }
 
@@ -103,6 +109,7 @@ final class QuickJsCatalog {
                 "   if(typeof fn!=='function')return JSON.stringify(method==='homeContent'?{class:[],list:[]}:{list:[]});\n" +
                 "   const result=fn.apply(site,JSON.parse(argsJson));\n" +
                 "   if(result && typeof result.then==='function')throw new Error('异步 JavaScript 站源尚未支持');\n" +
+                "   if(method==='init'||method==='destroy')return '{}';\n" +
                 "   const json=typeof result==='string'?result:JSON.stringify(result);\n" +
                 "   if(typeof json!=='string')throw new Error('JS 站源没有返回 JSON');\n" +
                 "   return json;\n" +
@@ -117,6 +124,12 @@ final class QuickJsCatalog {
         private volatile boolean closed;
 
         ScriptSpider(String source, String url, String extend, String siteKey) throws Exception {
+            this(source,url,extend,siteKey,QuickJsModuleBundle.isModule(source)
+                    ?QuickJsModuleBundle.prepare(url,source,QuickJsCatalog::download):null);
+        }
+
+        ScriptSpider(String source, String url, String extend, String siteKey,
+                QuickJsModuleBundle bundle) throws Exception {
             this.url = url;
             this.siteKey = siteKey;
             worker = new HandlerThread("XiaoLi-QuickJS");
@@ -126,8 +139,16 @@ final class QuickJsCatalog {
                 execute(() -> {
                     runtime = QuickJS.createRuntime();
                     try {
-                        context = runtime.createContext();
-                        context.executeVoidScript(source, url);
+                        context = bundle==null?runtime.createContext()
+                                :new XiaoLiModuleContext(runtime,bundle.modules);
+                        if(bundle==null){
+                            context.executeVoidScript(QuickJsScriptPolicy.source(source),url);
+                        }else{
+                            String bootstrap="import Entry from "+JSONObject.quote(bundle.entryUrl)+";\n"
+                                    +"if(typeof Entry!=='function')throw new TypeError('JS 模块须导出默认 Spider 类');\n"
+                                    +"globalThis.spider=new Entry();";
+                            context.executeModuleScript(bootstrap,"xiaoli-entry.mjs",0);
+                        }
                         context.executeVoidScript(BRIDGE, "xiaoli-quickjs-bridge.js");
                         invoke("init", new JSONArray().put(extend == null ? "" : extend));
                     } catch (Exception | Error failure) {
