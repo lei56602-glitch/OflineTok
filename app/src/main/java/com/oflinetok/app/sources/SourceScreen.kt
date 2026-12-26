@@ -94,6 +94,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     }
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
+    var pythonBusy by remember{mutableStateOf(false)}
     var draft by remember{mutableStateOf<SourceDraft?>(null)}
     var message by remember{mutableStateOf<String?>(null)}
     var manage by remember{mutableStateOf(false)}
@@ -735,6 +736,18 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 Text("内置播放源引擎",color=MediaMuted)
                 Row{
+                    TextButton(enabled=!pythonBusy&&!busy,onClick={
+                        if(PythonModuleInstaller.isInstalled(context))message="Python 运行模块已安装，可点「重新识别」恢复 Python 站源"
+                        else{
+                            pythonBusy=true
+                            scope.launch{
+                                val result=withContext(Dispatchers.IO){runCatching{PythonModuleInstaller.download(context)}}
+                                pythonBusy=false
+                                result.onSuccess{PythonModuleInstaller.install(context,it)}
+                                    .onFailure{message="Python 引擎下载失败："+(it.localizedMessage?:"未知错误")}
+                            }
+                        }
+                    }){Text(when{pythonBusy->"正在下载Python引擎…";PythonModuleInstaller.isInstalled(context)->"Python引擎已安装";else->"安装Python引擎"})}
                     TextButton(enabled=!busy&&visibleSources.any{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()},onClick={connectRuntime(visibleSources.filter{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()})}){Text("重新识别")}
                 }
             }

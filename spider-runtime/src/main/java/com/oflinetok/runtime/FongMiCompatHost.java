@@ -1,6 +1,7 @@
 package com.oflinetok.runtime;
 
 import com.fongmi.quickjs.host.Host;
+import com.github.catvod.net.Net;
 
 import java.net.CookieManager;
 import java.net.CookiePolicy;
@@ -19,7 +20,7 @@ import java.util.Map;
  *
  * This is NOT a JavaScript/Python interpreter or a browser-cookie bypass.
  */
-final class FongMiCompatHost implements Host {
+final class FongMiCompatHost implements Host, Net.Cookies {
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
     private final String userAgent;
 

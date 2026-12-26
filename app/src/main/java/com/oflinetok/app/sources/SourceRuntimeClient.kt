@@ -53,6 +53,27 @@ internal object SourceRuntimeClient {
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"QuickJS 没有返回影视目录"}
         return result
     }
+    /** FongMi Python 运行时站源（./py/xxx.py）：解释器在外部 Python 模块 APK 里，宿主只转发调用。 */
+    fun registerPy(context:Context,old:MediaSource,api:String,extend:String):MediaSource{
+        val script=SourceAddress.parse(api)?.toString()
+            ?.takeIf{it.startsWith("https://",true)&&it.substringBefore('?').endsWith(".py",true)}
+            ?:error("Python 站源需要 HTTPS 的 .py 文件")
+        val resolvedExtend=downloadExt(extend)
+        require(resolvedExtend.length<=16000){"Python 站源初始化参数过大"}
+        val (id,json)=invoke(context,"register",Bundle().apply{
+            putString("kind","py")
+            putString("origin",old.origin.ifBlank{script})
+            putString("key",old.stationKey)
+            putString("name",old.name.take(256))
+            putString("api",script)
+            putString("extend",resolvedExtend)
+        })
+        val result=SourceRuntimeCodec.catalog(
+            old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Python,url=script,
+                cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
+        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"Python 站源没有返回影视目录"}
+        return result
+    }
     /** Registers a TVBox spider JAR site (type 3 / csp_*): "url;md5;hash". */
     fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
         val parts=jar.trim().split(";md5;",limit=2)

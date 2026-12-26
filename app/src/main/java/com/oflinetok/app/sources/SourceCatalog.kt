@@ -224,6 +224,19 @@ internal object SourceCatalog{
                     .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
                 continue
             }
+            // FongMi Python 运行时站源（./py/xxx.py）：交给外部 Python 模块执行。
+            if(context!=null&&siteApi.endsWith(".py",true)&&!siteApi.startsWith("csp_",true)){
+                val pyUrl=resolve(base,siteApi)
+                val extRaw=site.opt("ext")
+                val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}
+                val entry=pending(title,sid,inferred,"Python 站源",origin=url)
+                    .copy(stationKey=stationKey,engine=SourceEngine.Python)
+                val bound=runCatching{SourceRuntimeClient.registerPy(context,entry,pyUrl,extValue)}
+                result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,
+                    notice=it.localizedMessage?:"Python 站源未返回兼容目录",url=pyUrl)}
+                    .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
             if(context!=null&&siteApi.startsWith("csp_",true)&&siteJar.isNotBlank()&&siteApi.matches(Regex("csp_[A-Za-z0-9_$]{1,120}"))){
                 val extRaw=site.opt("ext")
                 val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}

@@ -297,7 +297,10 @@ final class JarCatalog {
 
     /** Never route site-keyed traffic through unrelated plugin proxy handlers. */
     static Object[] proxy(Map<String, String> params) {
-        return routeProxy(params, SITE_PROXIES, PROXIES, AMBIGUOUS_PROXY_KEYS);
+        Object[] result = routeProxy(params, SITE_PROXIES, PROXIES, AMBIGUOUS_PROXY_KEYS);
+        if (result != null) return result;
+        // Python 运行时站源的本地代理（do=py&siteKey=...）。
+        return PythonCatalog.proxy(params);
     }
 
     /** Factored out so multi-plugin and duplicate-site routing can be tested offline. */
