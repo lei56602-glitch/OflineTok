@@ -2,7 +2,6 @@ package com.oflinetok.runtime;
 
 import android.content.Context;
 
-import com.fongmi.quickjs.host.Host;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.net.Net;
 import com.github.catvod.utils.Local;
@@ -48,6 +47,7 @@ final class JarCatalog {
     private static final ConcurrentHashMap<String, Method> PROXIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> LOCKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Spider> SPIDERS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, FongMiCompatHost> HOSTS = new ConcurrentHashMap<>();
 
     private JarCatalog() {
     }
@@ -207,10 +207,9 @@ final class JarCatalog {
                 throw e;
             }
             spider.siteKey = siteKey;
-            try {
-                spider.net = new Net(Host.NONE, siteKey);
-            } catch (Throwable ignored) {
-            }
+            // FongMi-style per-site network host: cookie persistence and Android-compatible UA.
+            // The host does not execute remote JavaScript/Python and is private to this registration.
+            spider.net = new Net(HOSTS.computeIfAbsent(id, key -> new FongMiCompatHost()), siteKey);
             try {
                 spider.local = new Local(siteKey);
             } catch (Throwable ignored) {
@@ -222,6 +221,7 @@ final class JarCatalog {
     }
 
     static void remove(String id) {
+        HOSTS.remove(id);
         Spider spider = SPIDERS.remove(id);
         if (spider != null) {
             try {

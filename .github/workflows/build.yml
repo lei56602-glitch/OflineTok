@@ -28,7 +28,7 @@ jobs:
       - name: Verify debug build and cover unit tests
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --tests "*RecoveryPolicyTest" --tests "*NetworkPlaybackProfileTest" --tests "*PhotoPreviewSizeTest" --tests "*SourceImportRulesTest" --tests "*SourcePayloadTest" --tests "*SourcePluginManifestTest" --tests "*LibraryCatalogTest" --tests "*SourceBrowsePolicyTest" --tests "*SourceEngineTest" --tests "*SourceAddressTest" --tests "*SourceRuntimeCodecTest" --tests "*TvBoxPlayTest" --tests "*SourceLocalPathTest" --no-daemon
+          ./gradlew assembleDebug :app:testDebugUnitTest --tests "*RemoteCoverFetcherTest" --tests "*SourceVisibilityTest" --tests "*RecoveryPolicyTest" --tests "*NetworkPlaybackProfileTest" --tests "*PhotoPreviewSizeTest" --tests "*SourceImportRulesTest" --tests "*SourcePayloadTest" --tests "*SourcePluginManifestTest" --tests "*LibraryCatalogTest" --tests "*SourceBrowsePolicyTest" --tests "*SourceEngineTest" --tests "*SourceAddressTest" --tests "*SourceRuntimeCodecTest" --tests "*TvBoxPlayTest" --tests "*SourceLocalPathTest" --tests "*SourceRuntimeCodecTest" --tests "*SourceArtworkTest" --no-daemon
           ./gradlew :spider-runtime:testDebugUnitTest --no-daemon
 
       - name: Build APK
