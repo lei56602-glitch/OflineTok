@@ -31,7 +31,8 @@ import okhttp3.ResponseBody;
 
 /**
  * Embedded native QuickJS for simple, synchronous, declared "globalThis.spider" sources.
- * No JavaScript bridge to Android Context, files, local storage or network is exposed.
+ * No Android Context/files/storage bridge is exposed. Only explicitly bounded
+ * same-origin public HTTPS text/JSON requests are available in preview46.
  *
  * This is intentionally NOT FongMi's full ESM/catvod-host implementation. The
  * advanced FongMi APIs must be ported and audited separately; unsupported JS
@@ -40,6 +41,7 @@ import okhttp3.ResponseBody;
 final class QuickJsCatalog {
     private static final int MAX_LOADED = 12;
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .dns(QuickJsHttpBridge.publicDns())
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS).followRedirects(false)
             .followSslRedirects(false).build();
@@ -73,6 +75,7 @@ final class QuickJsCatalog {
     }
 
     private static String download(String url) throws Exception {
+        QuickJsHttpBridge.allowedUrl(url, url);
         Request request = new Request.Builder().url(url)
                 .header("Accept", "text/javascript,application/javascript,text/plain")
                 .header("User-Agent", "XiaoLiVideo/3.0 (QuickJS)").build();
@@ -119,6 +122,7 @@ final class QuickJsCatalog {
         private final HandlerThread worker;
         private final Handler handler;
         private final String url;
+        private final QuickJsHttpBridge http;
         private QuickJS runtime;
         private JSContext context;
         private volatile boolean closed;
@@ -130,7 +134,14 @@ final class QuickJsCatalog {
 
         ScriptSpider(String source, String url, String extend, String siteKey,
                 QuickJsModuleBundle bundle) throws Exception {
+            this(source,url,extend,siteKey,bundle,new QuickJsHttpBridge(url));
+        }
+
+        /** Package-visible deterministic transport injection for Android JNI tests. */
+        ScriptSpider(String source, String url, String extend, String siteKey,
+                QuickJsModuleBundle bundle, QuickJsHttpBridge http) throws Exception {
             this.url = url;
+            this.http = http;
             this.siteKey = siteKey;
             worker = new HandlerThread("XiaoLi-QuickJS");
             worker.start();
@@ -141,6 +152,18 @@ final class QuickJsCatalog {
                     try {
                         context = bundle==null?runtime.createContext()
                                 :new XiaoLiModuleContext(runtime,bundle.modules);
+                        // A narrow bridge: no host cookies, arbitrary network access or
+                        // Android methods. Never throw Java exceptions across JNI.
+                        context.registerJavaMethod((receiver, args) -> {
+                            try {
+                                String address=args.getString(0);
+                                String options=args.length()>1?args.getString(1):"{}";
+                                return http.request(address,options).toString();
+                            } catch (Exception error) {
+                                // No checked JSON exception may escape this native callback.
+                                return "{\"code\":0,\"headers\":{},\"content\":\"\",\"error\":\"JS 网络请求被拒绝或失败\"}";
+                            }
+                        }, "__xiaoliNetReq");
                         if(bundle==null){
                             context.executeVoidScript(QuickJsScriptPolicy.source(source),url);
                         }else{

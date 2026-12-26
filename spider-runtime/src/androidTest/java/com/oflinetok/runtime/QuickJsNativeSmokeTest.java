@@ -40,6 +40,33 @@ public final class QuickJsNativeSmokeTest {
         }
     }
 
+    @Test public void esmSpiderCanReadBoundedSameOriginJsonIntoCatalogue() throws Exception {
+        String url="https://assets.example.invalid/short/main.js";
+        String module="import {Spider,net} from 'catvod';\n"
+                + "export default class Demo extends Spider {\n"
+                + "  homeContent(){return this.net.json('/api/catalogue');}\n"
+                + "}";
+        QuickJsModuleBundle prepared=QuickJsModuleBundle.prepare(url,module,u->{
+            throw new AssertionError("Unexpected network dependency: "+u);
+        });
+        QuickJsHttpBridge mock=new QuickJsHttpBridge(url,request->
+                new okhttp3.Response.Builder().request(request)
+                        .protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                        .header("Content-Type","application/json")
+                        .body(okhttp3.ResponseBody.create(
+                                "{\"class\":[],\"list\":[{\"vod_id\":\"licensed\",\"vod_name\":\"同步授权短剧\"}]}",
+                                okhttp3.MediaType.parse("application/json"))).build());
+        QuickJsCatalog.ScriptSpider spider=new QuickJsCatalog.ScriptSpider(
+                module,url,"","http-demo",prepared,mock);
+        try {
+            JSONObject catalog=RuntimeProtocol.catalog(spider,1,"","");
+            assertEquals("licensed",catalog.getJSONArray("list").getJSONObject(0).getString("vod_id"));
+            assertEquals("同步授权短剧",catalog.getJSONArray("list").getJSONObject(0).getString("vod_name"));
+        } finally {
+            spider.destroy();
+        }
+    }
+
     @Test public void scriptSupportsCatalogDetailAndPlayer() throws Exception {
         String script = "globalThis.spider={"
                 + "init(ext){this.prefix=ext;},"

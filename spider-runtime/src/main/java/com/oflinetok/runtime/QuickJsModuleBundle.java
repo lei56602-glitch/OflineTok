@@ -24,8 +24,15 @@ final class QuickJsModuleBundle {
     static final int MODULE_FETCH_BUDGET_SECONDS = 35;
 
     // Intentionally minimal compatibility contract, independently written.
-    // FongMi's catvod:host, net, proxy, async operations, etc. are NOT provided.
-    static final String CATVOD = "export class Spider {\n"
+    // Only a bounded synchronous net.req/json is provided here. FongMi's
+    // catvod:host, its asynchronous net API, stream/proxy, etc. are NOT provided.
+    static final String CATVOD =
+            "export const net=Object.freeze({\n"
+            + "  req(url,options={}){const reply=JSON.parse(globalThis.__xiaoliNetReq(String(url),JSON.stringify(options)));return reply;},\n"
+            + "  json(url,options={}){const r=this.req(url,options);if(r.error)throw new Error(r.error);if(r.code<200||r.code>=300)throw new Error('HTTP '+r.code);return JSON.parse(r.content);}\n"
+            + "});\n"
+            + "export class Spider {\n"
+            + "  constructor(){this.net=net;}\n"
             + "  init(ext) {}\n"
             + "  homeContent(filter) { return {class:[],list:[]}; }\n"
             + "  homeVideoContent() { return {list:[]}; }\n"
@@ -33,7 +40,7 @@ final class QuickJsModuleBundle {
             + "  detailContent(ids) { return {list:[]}; }\n"
             + "  searchContent(key,quick,page) { return {list:[]}; }\n"
             + "  playerContent(flag,id,vip) { return {parse:1,url:id}; }\n"
-            + "}\nexport default {Spider};\n";
+            + "}\nexport default {Spider,net};\n";
 
     private static final Pattern IMPORT_FROM = Pattern.compile(
             "(?m)^\\s*(?:import\\s+(?:[^;\\r\\n]*?\\s+from\\s+)?|"
