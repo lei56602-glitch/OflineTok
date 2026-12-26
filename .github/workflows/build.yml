@@ -51,6 +51,21 @@ jobs:
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
           echo "APK_ARTIFACT=小李视频-${VERSION}" >> "$GITHUB_ENV"
 
+      - name: Verify QuickJS native libraries for Android ARM
+        run: |
+          set -euo pipefail
+          unzip -Z1 "$APK_NAME" > "$RUNNER_TEMP/apk-entry-list.txt"
+          for abi in arm64-v8a armeabi-v7a; do
+            for library in libquickjs.so libquickjs-android.so; do
+              entry="lib/$abi/$library"
+              if ! grep -Fqx "$entry" "$RUNNER_TEMP/apk-entry-list.txt"; then
+                echo "::error::QuickJS native library missing from release APK: $entry"
+                exit 1
+              fi
+              echo "Verified $entry"
+            done
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.APK_ARTIFACT }}
