@@ -2,6 +2,8 @@ package com.quickjs;
 
 import java.net.URI;
 import java.util.Map;
+import java.util.LinkedHashMap;
+import java.util.Collections;
 
 /**
  * Native ES module context for Xiaoli's bounded module graph.
@@ -15,7 +17,7 @@ public final class XiaoLiModuleContext extends Module {
 
     public XiaoLiModuleContext(QuickJS runtime, Map<String, String> sources) {
         super(runtime, runtime.getNative()._createContext(runtime.runtimePtr));
-        this.sources = Map.copyOf(sources);
+        this.sources = Collections.unmodifiableMap(new LinkedHashMap<>(sources));
     }
 
     @Override protected String getModuleScript(String moduleName) {
