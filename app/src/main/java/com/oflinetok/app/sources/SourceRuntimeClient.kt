@@ -8,7 +8,7 @@ import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Private same-app data protocol; no runtime code loading. */
+/** Private same-app data protocol; executable plugins run only in the :catalog process. */
 internal object SourceRuntimeClient {
     private val uri=Uri.parse("content://com.oflinetok.app.engine.catalog")
     private fun invoke(context:Context,method:String,extras:Bundle):Pair<String,JSONObject>{
