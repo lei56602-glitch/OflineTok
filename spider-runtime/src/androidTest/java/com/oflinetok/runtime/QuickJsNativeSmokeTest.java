@@ -15,13 +15,13 @@ import static org.junit.Assert.*;
 public final class QuickJsNativeSmokeTest {
     @Test public void esModuleWithRelativeImportWorksInNativeQuickJS() throws Exception {
         String url="https://assets.example.invalid/short/main.js";
-        String module="import { Spider } from 'catvod';\\n"
-                +"import { label } from './label.js';\\n"
-                +"export default class Demo extends Spider {\\n"
-                +"  init(ext){this.prefix=ext;}\\n"
-                +"  homeContent(){return {class:[{type_id:'short',type_name:'短剧'}],list:[{vod_id:'one',vod_name:this.prefix+label}]};}\\n"
-                +"  detailContent(ids){return {list:[{vod_id:ids[0],vod_play_from:'官方',vod_play_url:'第一集$sample'}]};}\\n"
-                +"  playerContent(flag,id,vip){return {parse:0,url:'https://media.example.invalid/'+id+'.mp4'};}\\n"
+        String module="import { Spider } from 'catvod';\n"
+                +"import { label } from './label.js';\n"
+                +"export default class Demo extends Spider {\n"
+                +"  init(ext){this.prefix=ext;}\n"
+                +"  homeContent(){return {class:[{type_id:'short',type_name:'短剧'}],list:[{vod_id:'one',vod_name:this.prefix+label}]};}\n"
+                +"  detailContent(ids){return {list:[{vod_id:ids[0],vod_play_from:'官方',vod_play_url:'第一集$sample'}]};}\n"
+                +"  playerContent(flag,id,vip){return {parse:0,url:'https://media.example.invalid/'+id+'.mp4'};}\n"
                 +"}";
         QuickJsModuleBundle prepared=QuickJsModuleBundle.prepare(
                 url,module,dep->"export const label='短剧';");
