@@ -28,9 +28,9 @@ public class QuickJsScriptPolicyTest {
                 "",
                 "import { Spider } from 'catvod'; export default class Test extends Spider {}",
                 "export default class Test {}",
-                "var data='\\u0000'",
+                "var data='" + ((char) 0) + "'",
                 "x".repeat(QuickJsScriptPolicy.MAX_SOURCE_BYTES + 1)}) {
-            if(script.contains("\\u0000"))script = "var data='\u0000'";
+
             final String current=script;
             assertThrows(IllegalArgumentException.class, () -> QuickJsScriptPolicy.source(current));
         }
