@@ -35,6 +35,7 @@ public class RuntimeCompatibilityTest {
         JSONObject result=RuntimeProtocol.catalog(spider,1,"","");
         assertEquals("one",result.getJSONArray("list").getJSONObject(0).getString("vod_id"));
         assertEquals(3,result.getJSONArray("class").length());
+        assertEquals("short",result.getString("_xiaoliFallbackCategory"));
         assertEquals(List.of("empty-1","short-1"),spider.categories);
     }
     @Test public void laterPageDoesNotSkipAcrossUnrelatedCategories() throws Exception {
@@ -42,6 +43,12 @@ public class RuntimeCompatibilityTest {
         JSONObject result=RuntimeProtocol.catalog(spider,2,"","");
         assertEquals(0,result.getJSONArray("list").length());
         assertEquals(List.of("empty-2"),spider.categories);
+    }
+    @Test public void explicitSelectedCategoryKeepsPaginationInSameGroup() throws Exception {
+        SampleSpider spider=new SampleSpider();
+        JSONObject next=RuntimeProtocol.catalog(spider,2,"short","");
+        assertEquals("one",next.getJSONArray("list").getJSONObject(0).getString("vod_id"));
+        assertEquals(List.of("short-2"),spider.categories);
     }
     @Test public void forwardsVipFlagsWithoutChangingVideoUrl() throws Exception {
         SampleSpider spider=new SampleSpider();
