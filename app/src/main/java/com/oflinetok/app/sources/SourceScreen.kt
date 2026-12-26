@@ -308,7 +308,9 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                         append("已保存 ${imported.size} 个播放源，其中 ${ready} 个可用目录")
                         if(pending>0)append("，${pending} 个待适配")
                         if(failed>0)append("，${failed} 个接口不可用")
-                        if(ready==0&&pending>0)append("。\n这些站点依赖 TVBox 插件引擎（JAR/DEX、JS、Python 等），当前版本还不能运行插件，所以暂时没有可用目录。")
+                        val sample=imported.firstOrNull{it.state==SourceImportState.Failed&&it.notice.isNotBlank()}
+                        if(ready==0&&failed>0&&sample!=null)append("。\n“"+sample.name.take(18)+"”的失败原因："+sample.notice.take(140))
+                        else if(ready==0&&pending>0)append("。\n这些站点依赖 Python/JS 等插件运行时，当前内置引擎还不能运行。")
                         else append("。\n已按类型分流；实际媒体播放以接口返回为准。")
                     }
                 }
