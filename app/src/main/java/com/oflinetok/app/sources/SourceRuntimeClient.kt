@@ -109,7 +109,7 @@ internal object SourceRuntimeClient {
     }
     fun page(context:Context,source:MediaSource,page:Int,group:String,query:String):MediaSource{
         val (_,json)=invoke(context,"catalog",Bundle().apply{
-            putString("id",source.runtimeId);putInt("page",page);putString("category",source.categories[group].orEmpty());putString("query",query)
+            putString("id",source.runtimeId);putInt("page",page);putString("category",SourceRuntimeCodec.categoryForRequest(source,page,group,query));putString("query",query)
         })
         return SourceRuntimeCodec.catalog(source,json,page,group)
     }
@@ -157,6 +157,12 @@ internal object SourceRuntimeCodec{
                 data?.takeIf{it.has("vod_id")||it.has("vod_name")}).take(1)
         }
     }
+    /** User selection wins; automatic fallback applies only to unfiltered later pages. */
+    fun categoryForRequest(source:MediaSource,page:Int,group:String,query:String):String{
+        if(group.isNotBlank())return source.categories[group].orEmpty()
+        if(page<=1||query.isNotBlank())return ""
+        return source.runtimeAutoCategory.takeIf{it.isNotBlank()&&it in source.categories.values}.orEmpty()
+    }
     fun catalog(source:MediaSource,json:JSONObject,page:Int,group:String):MediaSource{
         require(idPattern.matches(source.runtimeId)){"无效引擎站源"}
         val classes=array(json,"class")
@@ -173,7 +179,10 @@ internal object SourceRuntimeCodec{
                 SourceMedia(id,title,cover(o,source.origin.ifBlank{source.url}),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
             }
         }.distinctBy{it.id}
-        return source.copy(kind=base,items=items,categories=cats,categoryNames=cats.keys.toList(),cms=true,
+        val fallback=json.optString("_xiaoliFallbackCategory")
+            .takeIf{it.isNotBlank()&&it.length<=256&&it in cats.values}.orEmpty()
+        val remembered=if(page==1&&group.isBlank())fallback else source.runtimeAutoCategory
+        return source.copy(kind=base,items=items,categories=cats,categoryNames=cats.keys.toList(),cms=true,runtimeAutoCategory=remembered,
             page=json.optInt("page",page).coerceAtLeast(1),pageCount=json.optInt("pagecount",page).coerceAtLeast(page))
     }
     fun encode(id:String,flag:String,remote:String):String{

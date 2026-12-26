@@ -396,7 +396,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 activeSources.filter{it.cms&&(group.isBlank()||group in it.categories||search.isNotBlank())}.mapNotNull{s->
                     val current=snapshot[s.id]?:s
                     if(current.page>=current.pageCount)null else {
-                        val next=SourceCatalog.page(s,current.page+1,group,search.trim(),accessStore.get(s.id),context)
+                        val next=SourceCatalog.page(current,current.page+1,group,search.trim(),accessStore.get(s.id),context)
                         s.id to next.copy(items=(current.items+next.items).distinctBy{it.id})
                     }
                 }.toMap()

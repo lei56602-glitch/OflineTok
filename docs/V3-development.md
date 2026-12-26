@@ -56,3 +56,6 @@
 
 
 预览版42（FongMi 播放源兼容第五阶段）：小李视频播放器在调用内置 Type4/TVBox-CSP 的 `playerContent(flag, id, vipFlags)` 时，现从已导入播放源的全局 `flags[]` 传递去重且有长度上限的 VIP 解析标记（例如站点声明的 qq、youku、iqiyi）；通过应用到私有 :catalog 进程的 Bundle IPC，最终交给已注册插件，保留内置播放器对 parse/jx/header 的既有解析流程。CSP 首页 `homeContent` 为空、`homeVideoContent` 不可用或为空时，优先尝试前 3 个分类以定位有效目录；有内容即返回，后续页面只请求一个类别，防止耗时无界及误混其他分类。新增 Java 回归测试：flags 确实进入 spider，分类回退保持分类列表，第二页不跨分类；构建 CI 继续跑 app 和 spider-runtime 单元测试。第三方脚本执行仍需要与当前 APK 兼容、来源可信且具有适当许可的 QuickJS/Python/Guard 运行时；此版本未将 FongMi 的独立本地运行环境完整打包，也未完成各个网络源的真机验收。保留现有界面、本地视频、相册和隐私空间。
+
+
+预览版43（FongMi 播放源兼容第六阶段）：修复上版 CSP 首页空分类回退后翻页跳回错误分类的问题。RuntimeProtocol 从成功回退的分类结果输出仅供本地应用消费的 `_xiaoliFallbackCategory`；应用核实其确实存在于当前源 `categories` 后，以新增向后兼容字段 `runtimeAutoCategory` 保存，并在下一页请求时优先使用该分类。用户手动点选分类始终优先，搜索不借用自动类别；首页刷新无须回退时清除过期分类。SourceScreen 下一页保留当前翻页上下文，不再使用陈旧源对象；本地 JSON 源持久化采用缺省空字符串，旧播放源文件仍能读取。新增 JVM 回归测试验证分类回退标记、下一页选定类别、刷新重置和手动/搜索优先级。版本 3.0-preview43、versionCode 59。未新增远程 JS/Python/Guard 执行，尚无真机第三方播放源全面验收。
