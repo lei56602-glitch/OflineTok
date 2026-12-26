@@ -36,11 +36,15 @@ final class RuntimeProtocol {
     }
     static JSONObject detail(Spider spider,String id) throws Exception {return parse(spider.detailContent(Collections.singletonList(id)));}
     static JSONObject play(Spider spider,String flag,String id) throws Exception {return parse(spider.playerContent(flag,id,Collections.emptyList()));}
-    /** TVBoxOSC playerContent: keep parse/jx/header for the app-side parse chain; only URL shape is validated. */
-    static JSONObject player(Spider spider,String flag,String id) throws Exception {return sanitizePlayer(parse(spider.playerContent(flag,id,Collections.emptyList())));}
-    /** TVBox spider playerContent: keep parse/jx/url/header for the app-side parse chain. */
-    static JSONObject playerJar(Spider spider,String flag,String id) throws Exception {
-        JSONObject raw=parse(spider.playerContent(flag,id,Collections.emptyList()));
+    /** TVBoxOSC playerContent: keep parse/jx/header for the app-side parse chain. */
+    static JSONObject player(Spider spider,String flag,String id) throws Exception {return player(spider,flag,id,Collections.emptyList());}
+    static JSONObject player(Spider spider,String flag,String id,List<String> vipFlags) throws Exception {
+        return sanitizePlayer(parse(spider.playerContent(flag,id,vipFlags)));
+    }
+    /** TVBox spider playerContent: forward VIP flags used by some source-specific parsers. */
+    static JSONObject playerJar(Spider spider,String flag,String id) throws Exception {return playerJar(spider,flag,id,Collections.emptyList());}
+    static JSONObject playerJar(Spider spider,String flag,String id,List<String> vipFlags) throws Exception {
+        JSONObject raw=parse(spider.playerContent(flag,id,vipFlags));
         Object url=raw.opt("url");
         if(url instanceof String){if(((String)url).length()>16384)throw new IllegalArgumentException("player url");}
         else if(url instanceof JSONArray){
