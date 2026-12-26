@@ -62,11 +62,48 @@ final class JarCatalog {
         String[] parts = jar.split(";md5;", 2);
         String url = parts[0].trim();
         String md5 = parts.length > 1 ? parts[1].trim().toLowerCase(Locale.ROOT) : "";
-        if (!md5.matches("[a-f0-9]{32}")) md5 = "";
+        if (!md5.isEmpty() && !md5.matches("[a-f0-9]{32}")) {
+            HttpUrl checksumUrl = HttpUrl.parse(md5);
+            if (checksumUrl == null || !checksumUrl.isHttps() || !checksumUrl.username().isEmpty()
+                    || !checksumUrl.password().isEmpty() || checksumUrl.fragment() != null) return null;
+            md5 = checksumUrl.toString();
+        }
         HttpUrl parsed = HttpUrl.parse(url);
         if (parsed == null || !(parsed.scheme().equals("https") || parsed.scheme().equals("http"))) return null;
         if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) return null;
         return new String[]{url, md5};
+    }
+
+    /**
+     * FongMi-compatible `jar;md5;https://.../hash` support.
+     * Fetch only a small HTTPS plaintext checksum; never send source credentials.
+     * A malformed/failed checksum is fatal instead of downloading an unverified JAR.
+     */
+    static String resolveMd5(String value) throws Exception {
+        if (value == null || value.isEmpty() || value.matches("[a-f0-9]{32}")) return value == null ? "" : value;
+        HttpUrl checksumUrl = HttpUrl.parse(value);
+        if (checksumUrl == null || !checksumUrl.isHttps()) throw new IllegalArgumentException("插件 MD5 地址无效");
+        OkHttpClient digestClient = CLIENT.newBuilder().followRedirects(false).followSslRedirects(false).build();
+        Request request = new Request.Builder().url(checksumUrl).header("Accept", "text/plain").build();
+        try (Response response = digestClient.newCall(request).execute()) {
+            if (!response.isSuccessful()) throw new IllegalStateException("插件 MD5 下载失败（HTTP " + response.code() + "）");
+            ResponseBody body = response.body();
+            if (body == null) throw new IllegalStateException("插件 MD5 文件为空");
+            byte[] small = new byte[129];
+            int used = 0;
+            try (InputStream input = body.byteStream()) {
+                while (used < small.length) {
+                    int n = input.read(small, used, small.length - used);
+                    if (n < 0) break;
+                    used += n;
+                }
+            }
+            if (used > 128) throw new IllegalArgumentException("插件 MD5 文件过大");
+            String md5 = new String(small, 0, used, java.nio.charset.StandardCharsets.UTF_8)
+                    .trim().toLowerCase(Locale.ROOT);
+            if (!md5.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("插件 MD5 文件内容无效");
+            return md5;
+        }
     }
 
     private static Object lock(String key) {
@@ -77,7 +114,7 @@ final class JarCatalog {
         String[] spec = parseSpec(jar);
         if (spec == null) throw new IllegalArgumentException("spider 插件地址无效");
         String url = spec[0];
-        String md5 = spec[1];
+        String md5 = resolveMd5(spec[1]);
         String cacheKey = md5.isEmpty() ? md5Hex(url) : md5;
         File dir = new File(context.getNoBackupFilesDir(), "tvbox_spiders");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IllegalStateException("插件缓存目录不可用");
