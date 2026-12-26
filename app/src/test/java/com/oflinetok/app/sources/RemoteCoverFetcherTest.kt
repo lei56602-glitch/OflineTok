@@ -26,6 +26,15 @@ class RemoteCoverFetcherTest {
         }
     }
 
+    @Test fun hotlinkFallbackUsesImageHostRootReferer() {
+        assertEquals("https://img.example.invalid/",CoverBytes.referer("https://img.example.invalid/a/b.jpg?x=1"))
+        assertEquals("http://img.example.invalid:8080/",CoverBytes.referer("http://img.example.invalid:8080/p.jpg"))
+        assertEquals("https://img.example.invalid/",CoverBytes.referer("https://img.example.invalid:443/p.jpg"))
+        assertNull(CoverBytes.referer("ftp://img.example.invalid/a.jpg"))
+        assertNull(CoverBytes.referer("https://user:pass@img.example.invalid/a.jpg"))
+        assertTrue(CoverBytes.BROWSER_USER_AGENT.startsWith("Mozilla/5.0"))
+    }
+
     @Test fun distinguishesOrdinaryAndInvalidArtwork() {
         assertEquals("image/svg+xml",CoverBytes.mime("<svg xmlns='http://www.w3.org/2000/svg'/>".toByteArray()))
         assertNull(CoverBytes.mime("<html>Forbidden</html>".toByteArray()))
