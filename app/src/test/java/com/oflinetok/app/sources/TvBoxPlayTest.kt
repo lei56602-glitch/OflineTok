@@ -125,6 +125,19 @@ class TvBoxPlayTest{
         assertNull(TvBoxPlay.runtimeCandidate(JSONObject("""{}""")))
     }
 
+    @Test fun parserRequestsNeverLeakCrossOriginCookiesOrTokens(){
+        val headers=mapOf("Cookie" to "session=secret", "Authorization" to "Bearer abc",
+            "X-Emby-Token" to "secret-token","Referer" to "https://video.invalid/",
+            "User-Agent" to "TVBox/1.0")
+        val same=TvBoxPlay.scopedHeaders(headers,"https://video.invalid/watch","https://video.invalid/parse")
+        assertEquals(headers,same)
+        val other=TvBoxPlay.scopedHeaders(headers,"https://video.invalid/watch","https://parser.invalid/json")
+        assertFalse(other.keys.any{it.equals("Cookie",true)||it.equals("Authorization",true)||it.equals("X-Emby-Token",true)})
+        assertEquals("TVBox/1.0",other["User-Agent"])
+        assertEquals("https://video.invalid/",other["Referer"])
+        assertEquals(emptyMap<String,String>(),TvBoxPlay.scopedHeaders(mapOf("Cookie" to "secret"),"invalid","https://parser.invalid/"))
+    }
+
     @Test fun headerMergeOverridesCaseInsensitively(){
         val merged=TvBoxPlay.mergeHeaders(mapOf("Referer" to "https://old.invalid","User-Agent" to "A"),mapOf("referer" to "https://new.invalid","Cookie" to "x=y"))
         assertEquals("https://new.invalid",merged["referer"]?:merged["Referer"])

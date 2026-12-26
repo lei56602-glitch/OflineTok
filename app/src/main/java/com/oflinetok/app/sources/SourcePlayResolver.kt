@@ -55,7 +55,7 @@ internal object SourcePlayResolver{
         if(rules.isEmpty()){
             if(context!=null){
                 val sniffed=WebSniffResolver.sniff(context,candidate.url,candidate.headers,15000)
-                if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(candidate.headers,sniffed),"网页嗅探")
+                if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(TvBoxPlay.scopedHeaders(candidate.headers,candidate.url,sniffed),sniffed),"网页嗅探")
             }
             error("未配置可用的解析接口，页面中也没有嗅探到视频地址")
         }
@@ -63,23 +63,23 @@ internal object SourcePlayResolver{
             when(rule.type){
                 1->{
                     val api=TvBoxPlay.parseApiUrl(rule.url,candidate.url)
-                    val raw=runCatching{fetchText(api,candidate.headers,referer=SourceAddress.origin(candidate.url))}
+                    val raw=runCatching{fetchText(api,TvBoxPlay.scopedHeaders(candidate.headers,candidate.url,api),referer=SourceAddress.origin(candidate.url))}
                         .getOrElse{errors.add("解析接口不可用（${rule.name.ifBlank{"JSON解析"}}）");continue}
                     val outcome=TvBoxPlay.jsonParse(candidate.url,raw)
                     if(outcome==null){errors.add("解析接口没有返回视频地址（${rule.name.ifBlank{"JSON解析"}}）");continue}
-                    val headers=TvBoxPlay.mergeHeaders(candidate.headers,outcome.headers)
+                    val headers=TvBoxPlay.mergeHeaders(TvBoxPlay.scopedHeaders(candidate.headers,candidate.url,outcome.url),outcome.headers)
                     if(!outcome.needsSniff)return@withContext ResolvedStream(outcome.url,headers,rule.name.ifBlank{"JSON解析"})
                     if(context!=null){
                         val sniffed=WebSniffResolver.sniff(context,outcome.url,headers,12000)
-                        if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(headers,sniffed),"${rule.name.ifBlank{"解析"}}·网页嗅探")
+                        if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(TvBoxPlay.scopedHeaders(headers,outcome.url,sniffed),sniffed),"${rule.name.ifBlank{"解析"}}·网页嗅探")
                     }
                     errors.add("解析结果还需要网页嗅探（${rule.name.ifBlank{"解析"}}）")
                 }
                 0->{
                     if(context==null){errors.add("当前环境无法启动网页嗅探");continue}
                     val page=TvBoxPlay.sniffPageUrl(rule.url,candidate.url)
-                    val sniffed=WebSniffResolver.sniff(context,page,candidate.headers,15000)
-                    if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(candidate.headers,sniffed),rule.name.ifBlank{"网页嗅探"})
+                    val sniffed=WebSniffResolver.sniff(context,page,TvBoxPlay.scopedHeaders(candidate.headers,candidate.url,page),15000)
+                    if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(TvBoxPlay.scopedHeaders(candidate.headers,candidate.url,sniffed),sniffed),rule.name.ifBlank{"网页嗅探"})
                     errors.add("网页嗅探没有拿到视频地址（${rule.name.ifBlank{"网页嗅探"}}）")
                 }
                 else->errors.add("不支持的解析类型 ${rule.type}")

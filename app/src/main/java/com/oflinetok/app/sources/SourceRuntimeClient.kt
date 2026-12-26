@@ -36,7 +36,16 @@ internal object SourceRuntimeClient {
     fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
         val parts=jar.trim().split(";md5;",limit=2)
         val url=SourceAddress.parse(parts.getOrNull(0).orEmpty())?.toString()?:error("spider 插件地址无效")
-        val md5=parts.getOrNull(1)?.trim()?.lowercase().orEmpty().takeIf{it.matches(Regex("[a-f0-9]{32}"))}.orEmpty()
+        // FongMi accepts an inline MD5 or an HTTPS address containing that MD5.
+        // Do not silently discard a malformed checksum: doing so bypasses plugin verification.
+        val rawMd5=parts.getOrNull(1)?.trim().orEmpty()
+        val md5=when{
+            rawMd5.isBlank()->""
+            rawMd5.matches(Regex("[a-fA-F0-9]{32}"))->rawMd5.lowercase()
+            rawMd5.startsWith("https://",true)->SourceAddress.request(rawMd5)
+                ?:error("插件 MD5 校验地址无效")
+            else->error("插件 MD5 必须是 32 位校验码或 HTTPS 校验地址")
+        }
         val spec=if(md5.isEmpty())url else "$url;md5;$md5"
         // FongMi Site.fetchExt(): an http(s) ext is downloaded first and the body is passed to spider.init.
         val resolvedExtend=downloadExt(extend)
@@ -112,7 +121,18 @@ internal object SourceRuntimeCodec{
     /** FongMi-compatible poster lookup: relative and nested artwork from a trusted source origin. */
     private fun cover(o:JSONObject,base:String):String=SourceArtwork.jsonCover(base,o).let{SourceAddress.request(it).orEmpty()}
     private fun array(json:JSONObject,key:String)=json.optJSONArray(key)?:JSONArray()
-    private fun rows(json:JSONObject)=array(json,"list").let{a->(0 until minOf(a.length(),500)).mapNotNull{a.optJSONObject(it)}}
+    /** CatVod usually returns list[], but some older spiders return one list{} or vod{}. */
+    private fun rows(json:JSONObject):List<JSONObject>{
+        val data=json.optJSONObject("data")
+        val value=json.opt("list")?:data?.opt("list")
+        return when(value){
+            is JSONArray->(0 until minOf(value.length(),500)).mapNotNull{value.optJSONObject(it)}
+            is JSONObject->listOf(value)
+            else->listOfNotNull(json.optJSONObject("vod"),data?.optJSONObject("vod"),
+                json.takeIf{it.has("vod_id")||it.has("vod_name")},
+                data?.takeIf{it.has("vod_id")||it.has("vod_name")}).take(1)
+        }
+    }
     fun catalog(source:MediaSource,json:JSONObject,page:Int,group:String):MediaSource{
         require(idPattern.matches(source.runtimeId)){"无效引擎站源"}
         val classes=array(json,"class")

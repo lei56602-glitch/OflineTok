@@ -45,6 +45,25 @@ class SourceRuntimeCodecTest{
             .put(JSONObject().put("vod_id","unrelated-2")))
         assertTrue(runCatching{SourceRuntimeCodec.detail(source,id,ambiguous)}.isFailure)
     }
+    @Test fun acceptsCatVodSingleObjectAndNestedDetail(){
+        val old=MediaSource("local","短剧","",SourceKind.Drama,emptyList(),runtimeId=id)
+        val single=JSONObject().put("list",JSONObject().put("vod_id","one")
+            .put("vod_name","第一部").put("vod_pic","https://img.invalid/a.webp"))
+        val item=SourceRuntimeCodec.catalog(old,single,1,"").items.single()
+        assertEquals("one",item.remoteId)
+        assertEquals("https://img.invalid/a.webp",item.cover)
+        val raw=JSONObject().put("data",JSONObject().put("list",JSONArray().put(JSONObject()
+            .put("vod_id","one").put("vod_name","第一部")
+            .put("vod_play_from","主线").put("vod_play_url","第1集"+36.toChar()+"media-id"))))
+        val detail=SourceRuntimeCodec.detail(item,id,raw)
+        assertEquals(1,detail.episodes.size)
+        assertEquals("media-id",SourceRuntimeCodec.decode(detail.episodes.single().lines.single().url).third)
+        val root=JSONObject().put("vod_id","one").put("vod_name","第一部")
+            .put("vod_play_from","主线").put("vod_play_url","第2集"+36.toChar()+"media-two")
+        assertEquals("media-two",SourceRuntimeCodec.decode(
+            SourceRuntimeCodec.detail(item,id,root).episodes.single().lines.single().url).third)
+    }
+
     @Test fun directMediaOnly(){
         assertEquals("https://example.invalid/test.mp4",SourceRuntimeCodec.playUrl(JSONObject("""{"parse":0,"url":"https://example.invalid/test.mp4"}""")))
         for(raw in listOf("""{"parse":1,"url":"https://example.invalid/"}""","""{"parse":0,"url":"file:///data/private"}""","""{"parse":0,"url":"https://example.invalid/","header":{"Cookie":"secret"}}""")){

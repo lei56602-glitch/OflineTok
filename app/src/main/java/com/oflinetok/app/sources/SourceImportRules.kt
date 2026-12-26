@@ -53,6 +53,15 @@ internal object SourceImportRules{
         if(type in setOf(2,3,4)&&supported(api))return api
         return null
     }
+    /** Preview CSP/JAR compatibility without loading executable code during import preview. */
+    internal fun hasJarRuntime(site:JSONObject,rootSpider:String):Boolean{
+        val api=site.optString("api").trim()
+        if(!api.matches(Regex("csp_[A-Za-z0-9_\\$]{1,120}")))return false
+        val spec=site.optString("jar").trim().ifBlank{rootSpider.trim()}.substringBefore(";md5;").trim()
+        if(spec.isBlank())return false
+        return spec.startsWith("./")||spec.startsWith("../")||
+            SourceAddress.parse(spec)!=null
+    }
     fun inspect(root:JSONObject):List<SourceImportInfo>{
         val sites=root.optJSONArray("sites")
         val lives=root.optJSONArray("lives")
@@ -60,7 +69,10 @@ internal object SourceImportRules{
         if(sites!=null)for(i in 0 until minOf(sites.length(),100)){
             val site=sites.optJSONObject(i)?:continue
             val engine=SourceEngine.site(site)
-            result.add(SourceImportInfo(siteKind(site),if(engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)||siteEndpoint(site)!=null)SourceImportState.Unverified else SourceImportState.Unsupported))
+            val compatible=hasJarRuntime(site,root.optString("spider"))||
+                engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)||
+                siteEndpoint(site)!=null
+            result.add(SourceImportInfo(siteKind(site),if(compatible)SourceImportState.Unverified else SourceImportState.Unsupported))
         }
         if(lives!=null)for(i in 0 until minOf(lives.length(),100)){
             val live=lives.optJSONObject(i)?:continue

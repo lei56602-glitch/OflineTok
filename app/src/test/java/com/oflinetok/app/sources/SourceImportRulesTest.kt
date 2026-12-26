@@ -14,6 +14,25 @@ class SourceImportRulesTest{
         assertEquals(43,rows.count{it.kind==SourceKind.Film&&it.state==SourceImportState.Unsupported})
         assertEquals(1,rows.count{it.kind==SourceKind.Live&&it.state==SourceImportState.Unverified})
     }
+    @Test fun djJsonShowsAvailableXbpqJarButNotPythonAsUnverified(){
+        val sites=JSONArray()
+        repeat(37){i->sites.put(JSONObject().put("type",3).put("name","短剧"+i)
+            .put("api","csp_XBPQ").put("ext","./json/短剧"+i+".json"))}
+        repeat(3){i->sites.put(JSONObject().put("type",3).put("name","py短剧"+i)
+            .put("api","./py/script"+i+".py"))}
+        val root=JSONObject().put("spider","./jar/xyqxbpq.jar").put("sites",sites)
+        val preview=SourceImportRules.inspect(root)
+        assertEquals(37,preview.count{it.state==SourceImportState.Unverified})
+        assertEquals(3,preview.count{it.state==SourceImportState.Unsupported})
+        assertTrue(SourceImportRules.hasJarRuntime(JSONObject().put("api","csp_XBPQ"),root.getString("spider")))
+        assertFalse(SourceImportRules.hasJarRuntime(JSONObject().put("api","csp_XBPQ"),""))
+        assertFalse(SourceImportRules.hasJarRuntime(JSONObject().put("api","./py/script.py"),root.getString("spider")))
+    }
+    @Test fun cspSiteWithExplicitJarDoesNotRequireGlobalSpider(){
+        val site=JSONObject().put("api","csp_Guard").put("jar","https://cdn.example.invalid/runtime.jar")
+        val root=JSONObject().put("sites",JSONArray().put(site))
+        assertEquals(SourceImportState.Unverified,SourceImportRules.inspect(root).single().state)
+    }
     @Test fun separateDramaAndShortVideo(){
         assertEquals(SourceKind.Drama,SourceImportRules.siteKind(JSONObject().put("name","独立短剧")))
         assertEquals(SourceKind.Video,SourceImportRules.siteKind(JSONObject().put("name","短视频")))
