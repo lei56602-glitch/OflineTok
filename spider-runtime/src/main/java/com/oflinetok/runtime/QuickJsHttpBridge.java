@@ -47,6 +47,11 @@ final class QuickJsHttpBridge {
         return addresses;
     };
 
+    /** The script downloader uses the same DNS guard as runtime HTTP requests. */
+    static Dns publicDns() {
+        return PUBLIC_DNS;
+    }
+
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .dns(PUBLIC_DNS)
             .connectTimeout(5, TimeUnit.SECONDS)
