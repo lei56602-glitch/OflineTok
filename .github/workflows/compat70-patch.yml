@@ -1,0 +1,25 @@
+name: Compat70 Patch
+on:
+  push:
+    paths: ["tools/apply-compat70.py"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply 3.0.1 compat patch
+        run: |
+          python3 tools/apply-compat70.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git commit -m "兼容 TVBoxOSC 插件：补 SpiderApi/initApi 并放宽站源导入上限（3.0.1）"
+          git push origin HEAD:main
