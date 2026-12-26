@@ -1,0 +1,82 @@
+name: Release V3.0
+
+on:
+  push:
+    paths:
+      - .github/workflows/release-v3.yml
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Bump to V3.0 and commit
+        run: |
+          python3 tools/apply-stage6.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A app docs
+          git diff --cached --quiet || git commit -m "release: 小李视频 V3.0 正式版"
+          git push origin HEAD:main
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Fetch bundled QuickJS runtime from TV repo
+        run: bash tools/fetch-quickjs-libs.sh
+
+      - name: Run full unit tests
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :spider-runtime:testDebugUnitTest --no-daemon
+
+      - name: Build signed release APK
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "::error::缺少仓库 secrets SIGNING_KEYSTORE_BASE64 / SIGNING_PASSWORD，无法生成固定签名正式版"
+            exit 1
+          fi
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export SIGNING_KEYSTORE="$RUNNER_TEMP/release.jks"
+          ./gradlew assembleRelease --no-daemon
+          VERSION="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          cp app/build/outputs/apk/release/app-release.apk "小李视频-V${VERSION}.apk"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner | sort -V | tail -1)"
+          "$APKSIGNER" verify --print-certs "小李视频-V${VERSION}.apk" | tee "$RUNNER_TEMP/apk-signing-check.txt"
+          grep -E 'certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signing-check.txt" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create tag v3.0 and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git tag -f v3.0 HEAD
+          git push -f origin v3.0
+          cat > notes.md <<'EOF'
+          小李视频 V3.0 正式版（versionCode 69）
+
+          - 第1阶段 CatVod 运行引擎（QuickJS 原生库）
+          - 第2阶段 播放源兼容性
+          - 第3阶段 封面防盗链重试与过期缓存兜底
+          - 第4阶段 短剧默认竖屏全屏
+          - 第5阶段 解析结果 120 秒短期缓存
+          - 第6阶段 正式版发布：全量单测通过 + 固定签名
+
+          已知未验证：ARM64 真机测试、真实授权源逐个验证。
+          EOF
+          if gh release view v3.0 >/dev/null 2>&1; then gh release upload v3.0 "小李视频-V3.0.apk" --clobber; else gh release create v3.0 "小李视频-V3.0.apk" --title "小李视频 V3.0 正式版" --notes-file notes.md; fi
