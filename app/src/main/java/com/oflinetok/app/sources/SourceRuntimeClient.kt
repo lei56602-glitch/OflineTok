@@ -36,7 +36,16 @@ internal object SourceRuntimeClient {
     fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
         val parts=jar.trim().split(";md5;",limit=2)
         val url=SourceAddress.parse(parts.getOrNull(0).orEmpty())?.toString()?:error("spider 插件地址无效")
-        val md5=parts.getOrNull(1)?.trim()?.lowercase().orEmpty().takeIf{it.matches(Regex("[a-f0-9]{32}"))}.orEmpty()
+        // FongMi accepts an inline MD5 or an HTTPS address containing that MD5.
+        // Do not silently discard a malformed checksum: doing so bypasses plugin verification.
+        val rawMd5=parts.getOrNull(1)?.trim().orEmpty()
+        val md5=when{
+            rawMd5.isBlank()->""
+            rawMd5.matches(Regex("[a-fA-F0-9]{32}"))->rawMd5.lowercase()
+            rawMd5.startsWith("https://",true)->SourceAddress.request(rawMd5)
+                ?:error("插件 MD5 校验地址无效")
+            else->error("插件 MD5 必须是 32 位校验码或 HTTPS 校验地址")
+        }
         val spec=if(md5.isEmpty())url else "$url;md5;$md5"
         // FongMi Site.fetchExt(): an http(s) ext is downloaded first and the body is passed to spider.init.
         val resolvedExtend=downloadExt(extend)
