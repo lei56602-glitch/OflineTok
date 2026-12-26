@@ -27,6 +27,12 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
 
+    <!-- Playback-source hand-off: detect an installed FongMi/TV ("影视TV") app. -->
+    <queries>
+        <package android:name="com.fongmi.android.tv" />
+        <package android:name="com.fongmi.android.tv.debug" />
+    </queries>
+
     <application
         android:name=".OflineTokApp"
         android:allowBackup="true"

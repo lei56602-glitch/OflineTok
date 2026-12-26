@@ -3,6 +3,7 @@ package com.oflinetok.app.sources
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import java.nio.charset.Charset
 import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
@@ -37,13 +38,38 @@ internal object SourceRuntimeClient {
         val url=SourceAddress.parse(parts.getOrNull(0).orEmpty())?.toString()?:error("spider 插件地址无效")
         val md5=parts.getOrNull(1)?.trim()?.lowercase().orEmpty().takeIf{it.matches(Regex("[a-f0-9]{32}"))}.orEmpty()
         val spec=if(md5.isEmpty())url else "$url;md5;$md5"
+        // FongMi Site.fetchExt(): an http(s) ext is downloaded first and the body is passed to spider.init.
+        val resolvedExtend=downloadExt(extend)
         val (id,json)=invoke(context,"register",Bundle().apply{
             putString("kind","jar");putString("origin",old.origin.ifBlank{"config"});putString("key",old.stationKey);putString("name",old.name.take(256))
-            putString("jar",spec);putString("api",api);putString("extend",extend)
+            putString("jar",spec);putString("api",api);putString("extend",resolvedExtend)
         })
         val result=SourceRuntimeCodec.catalog(old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Csp,url="",cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
         return result
+    }
+    private fun downloadExt(extend:String):String{
+        val value=extend.trim()
+        if(!value.startsWith("http://",true)&&!value.startsWith("https://",true))return extend
+        return runCatching{
+            val conn=java.net.URL(value).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout=8000;conn.readTimeout=15000;conn.instanceFollowRedirects=true
+            conn.setRequestProperty("User-Agent","okhttp/4.12.0")
+            try{
+                if(conn.responseCode !in 200..299)return@runCatching extend
+                val out=java.io.ByteArrayOutputStream()
+                val buffer=ByteArray(8192)
+                conn.inputStream.use{input->
+                    while(true){
+                        val n=input.read(buffer);if(n<0)break
+                        if(out.size()+n>64000)return@runCatching extend
+                        out.write(buffer,0,n)
+                    }
+                }
+                val body=String(out.toByteArray(),Charset.forName("UTF-8")).trim()
+                if(body.isEmpty())extend else body
+            }finally{conn.disconnect()}
+        }.getOrDefault(extend)
     }
     fun refresh(context:Context,source:MediaSource):MediaSource{
         require(source.runtimeVersion==2&&source.runtimeId.isNotBlank()){"请重新识别该源的原始配置"}
@@ -105,11 +131,11 @@ internal object SourceRuntimeCodec{
     }
     fun encode(id:String,flag:String,remote:String):String{
         require(idPattern.matches(id)&&flag.length<=256&&remote.isNotBlank()&&remote.length<=8192)
-        return PREFIX+Base64.getUrlEncoder().withoutPadding().encodeToString(JSONArray().put(id).put(flag).put(remote).toString().toByteArray(Charsets.UTF_8))
+        return PREFIX+Base64.getUrlEncoder().withoutPadding().encodeToString(JSONArray().put(id).put(flag).put(remote).toString().toByteArray(Charset.forName("UTF-8")))
     }
     fun decode(line:String):Triple<String,String,String>{
         require(line.startsWith(PREFIX)&&line.length<=32000)
-        val a=JSONArray(String(Base64.getUrlDecoder().decode(line.removePrefix(PREFIX)),Charsets.UTF_8))
+        val a=JSONArray(String(Base64.getUrlDecoder().decode(line.removePrefix(PREFIX)),Charset.forName("UTF-8")))
         require(a.length()==3)
         val id=a.getString(0);val flag=a.getString(1);val remote=a.getString(2)
         require(idPattern.matches(id)&&flag.length<=256&&remote.isNotBlank()&&remote.length<=8192)

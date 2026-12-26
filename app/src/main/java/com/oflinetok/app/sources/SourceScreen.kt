@@ -489,12 +489,14 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 SourceCinemaTabs(revealHidden,loaded,Modifier.weight(1f),{if(revealHidden)lockHidden()else cancelPrivateAuth()},::toggleHidden)
                 SourceProjectTabs(project,availableKinds.any{it in SourceProject.Other.kinds},Modifier.weight(1f),::switchProject)
                 IconButton(onClick={searchOpen=!searchOpen;if(!searchOpen)search=""},modifier=Modifier.size(38.dp)){Icon(Icons.Filled.Search,"搜索",tint=MediaAccent)}
+                IconButton(onClick={if(!openFongMiTv(context))message=NO_FONGMI_TV},modifier=Modifier.size(38.dp)){Icon(Icons.Filled.LiveTv,"影视TV",tint=MediaAccent)}
                 IconButton(onClick={manage=true},enabled=loaded,modifier=Modifier.size(38.dp)){Icon(Icons.Filled.Settings,"管理",tint=MediaAccent)}
             }
         }else{
             Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
                 Text("播放源",color=Color.White,fontSize=26.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
                 IconButton(onClick={searchOpen=!searchOpen;if(!searchOpen)search=""}){Icon(Icons.Filled.Search,"搜索",tint=if(searchOpen)MediaAccent else Color.White)}
+                TextButton(onClick={if(!openFongMiTv(context))message=NO_FONGMI_TV}){Icon(Icons.Filled.LiveTv,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(4.dp));Text("影视TV",color=MediaAccent)}
                 TextButton(onClick={manage=true},enabled=loaded){Icon(Icons.Filled.Settings,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(5.dp));Text("管理",color=MediaAccent)}
             }
             SourceCinemaTabs(revealHidden,loaded,Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=3.dp),{if(revealHidden)lockHidden()else cancelPrivateAuth()},::toggleHidden)
@@ -548,6 +550,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 Spacer(Modifier.height(18.dp))
                 if(visibleSources.isEmpty()&&!revealHidden)SourceImportEntry(Modifier.fillMaxWidth(),busy,{draft=SourceDraft()},{picker.launch(arrayOf("*/*"))})
                 else FilledTonalButton(onClick={manage=true},colors=ButtonDefaults.filledTonalButtonColors(containerColor=MediaSurface,contentColor=MediaAccent)){Text("管理播放源")}
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick={if(!openFongMiTv(context))message=NO_FONGMI_TV},colors=ButtonDefaults.outlinedButtonColors(contentColor=MediaAccent)){Icon(Icons.Filled.LiveTv,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("用影视TV打开全部播放源")}
             }
         }else if(shown.isEmpty()&&!hasNext){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy||busy)"正在加载"else"当前站源没有匹配内容",color=MediaMuted)}
@@ -864,4 +868,17 @@ private fun SourceCard(row:NetworkItem,favorite:Boolean,onClick:()->Unit){
         }
         Text(item.title,modifier=Modifier.fillMaxWidth().padding(horizontal=3.dp,vertical=5.dp),color=Color(0xFFF2F5F9),style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
     }
+}
+
+
+private const val NO_FONGMI_TV="没检测到影视TV（FongMi TV）。先装好影视TV，再点这里就能直接用它的全部播放源看。"
+
+/** Opens an installed FongMi/TV (影视TV) app; returns false when no such package is visible. */
+private fun openFongMiTv(context:Context):Boolean{
+    for(pkg in listOf("com.fongmi.android.tv","com.fongmi.android.tv.debug")){
+        val intent=context.packageManager.getLaunchIntentForPackage(pkg)?:continue
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if(runCatching{context.startActivity(intent)}.isSuccess)return true
+    }
+    return false
 }

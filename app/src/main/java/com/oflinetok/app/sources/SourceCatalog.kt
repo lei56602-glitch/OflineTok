@@ -101,12 +101,32 @@ internal object SourceCatalog{
         return MediaSource(id,title,address,SourceKind.Web,listOf(SourceMedia("web",title,category="外部网页",
             kind=SourceKind.Web,episodes=emptyList(),externalUrl=address)))
     }
+    /**
+     * TVBox configs written for TVBoxOSC/FongMi may contain "./jar/xxx.jar" or "./json/xxx.json".
+     * FongMi resolves them against the config URL before parsing (Decoder.fix), so the spider,
+     * its ext files and other relative entries become absolute http(s) addresses.
+     */
+    internal fun resolveConfigPaths(base:String,text:String):String{
+        if(!base.startsWith("http://",true)&&!base.startsWith("https://",true))return text
+        if(!text.trimStart().startsWith("{")||(!text.contains("./")&&!text.contains("../")))return text
+        var data=text
+        if(data.contains("../")){
+            val parent=SourceAddress.resolve(base,"../")?.toString().orEmpty()
+            if(parent.isNotEmpty())data=data.replace("../",parent)
+        }
+        if(data.contains("./")){
+            val dir=SourceAddress.resolve(base,"./")?.toString().orEmpty()
+            if(dir.isNotEmpty())data=data.replace("./",dir)
+        }
+        return data
+    }
     fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url,access:SourceAccess=SourceAccess(),context:Context?=null):List<MediaSource>{
         val detected=SourceFormat.byContent(text)
         if(detected.executable)return listOf(metadataFile(name,detected,id))
         if(detected==SourceFormat.Type.WEB&&allowed(base))return listOf(webSource(name,base,id))
         if(detected==SourceFormat.Type.WEB)error("本地网页不是播放源，请提供网页链接")
-        val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
+        val configText=resolveConfigPaths(base,text)
+        val root=runCatching{JSONTokener(configText.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()
         val pluginManifest=root?.takeUnless{it.has("sites")||it.has("lives")}?.let{SourcePluginManifest.inspect(it,base)}
         if(pluginManifest!=null){
             val bridge=root?.optString("schema")=="xiaoli.source-bridge.v1"
@@ -139,7 +159,7 @@ internal object SourceCatalog{
         val sites=root?.optJSONArray("sites")?:JSONArray()
         val lives=root?.optJSONArray("lives")?:JSONArray()
         val parserConfig=SourceParserConfig.parse(root)
-        if(sites.length()==0&&lives.length()==0)return listOf(parse(name,url,text,kind,id,base).let{feed->
+        if(sites.length()==0&&lives.length()==0)return listOf(parse(name,url,configText,kind,id,base).let{feed->
             feed.copy(playUrl=root?.optString("playUrl")?.trim().orEmpty(),parsers=parserConfig.parses,parseFlags=parserConfig.flags)
         })
         val result=mutableListOf<MediaSource>()
