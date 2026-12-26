@@ -32,6 +32,27 @@ internal object SourceRuntimeClient {
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
         return result
     }
+    /** Simple native QuickJS station; full FongMi module APIs are not silently emulated. */
+    fun registerJs(context:Context,old:MediaSource,api:String,extend:String):MediaSource{
+        val script=SourceAddress.parse(api)?.toString()
+            ?.takeIf{it.startsWith("https://",true)&&SourceFormat.byName(it)==SourceFormat.Type.JS}
+            ?:error("JavaScript 站源需要 HTTPS 的 .js/.mjs 文件")
+        val resolvedExtend=downloadExt(extend)
+        require(resolvedExtend.length<=16000){"JS 站源初始化参数过大"}
+        val (id,json)=invoke(context,"register",Bundle().apply{
+            putString("kind","js")
+            putString("origin",old.origin.ifBlank{script})
+            putString("key",old.stationKey)
+            putString("name",old.name.take(256))
+            putString("api",script)
+            putString("extend",resolvedExtend)
+        })
+        val result=SourceRuntimeCodec.catalog(
+            old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.JavaScript,url=script,
+                cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
+        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"QuickJS 没有返回影视目录"}
+        return result
+    }
     /** Registers a TVBox spider JAR site (type 3 / csp_*): "url;md5;hash". */
     fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
         val parts=jar.trim().split(";md5;",limit=2)
@@ -115,7 +136,7 @@ internal object SourceRuntimeClient {
     }
     fun detail(context:Context,source:MediaSource,item:SourceMedia):SourceMedia{
         val (_,json)=invoke(context,"detail",Bundle().apply{putString("id",source.runtimeId);putString("remoteId",item.remoteId)})
-        return SourceRuntimeCodec.detail(item,source.runtimeId,json,source.origin.ifBlank{source.url})
+        return SourceRuntimeCodec.detail(item,source.runtimeId,json,if(source.engine==SourceEngine.JavaScript)source.url else source.origin.ifBlank{source.url})
     }
     fun play(context:Context,line:String):String{
         val (id,flag,remote)=SourceRuntimeCodec.decode(line)
@@ -176,7 +197,7 @@ internal object SourceRuntimeCodec{
             if(id.isBlank()||id.length>4096||title.isBlank())null else {
                 val category=field(o,"type_name","vod_class").ifBlank{group}
                 val kind=if(base==SourceKind.Film)SourceImportRules.categoryKind(category)else base
-                SourceMedia(id,title,cover(o,source.origin.ifBlank{source.url}),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
+                SourceMedia(id,title,cover(o,if(source.engine==SourceEngine.JavaScript)source.url else source.origin.ifBlank{source.url}),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
             }
         }.distinctBy{it.id}
         val fallback=json.optString("_xiaoliFallbackCategory")
