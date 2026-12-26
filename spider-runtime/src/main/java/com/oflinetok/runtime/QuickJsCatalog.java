@@ -158,8 +158,8 @@ final class QuickJsCatalog {
                                 String options=args.length()>1?args.getString(1):"{}";
                                 return http.request(address,options).toString();
                             } catch (Exception error) {
-                                return new JSONObject().put("code",0).put("headers",new JSONObject())
-                                        .put("content","").put("error","JS 网络请求被拒绝或失败").toString();
+                                // No checked JSON exception may escape this native callback.
+                                return "{\"code\":0,\"headers\":{},\"content\":\"\",\"error\":\"JS 网络请求被拒绝或失败\"}";
                             }
                         }, "__xiaoliNetReq");
                         if(bundle==null){
