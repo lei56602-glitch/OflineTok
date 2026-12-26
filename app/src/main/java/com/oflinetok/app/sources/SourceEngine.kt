@@ -9,7 +9,7 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
     Unknown("自动识别"),CmsXml("CMS / XML"),CmsJson("CMS / JSON"),Playlist("直播列表"),MediaJson("媒体目录"),
     XPath("声明式 XPath"),Library("网络媒体库"),Web("外部网页"),Direct("直接媒体"),
     Csp("TVBox / CatVod CSP",true),RulePlugin("XBPQ / XYQ 规则插件",true),
-    JavaScript("JavaScript / DRPY",true),Python("Python",true),Lua("Lua",true),Wasm("WebAssembly",true),
+    JavaScript("JavaScript / DRPY",true),Python("Python",true),Node("Node.js",true),Lua("Lua",true),Wasm("WebAssembly",true),
     AndroidPlugin("Android / 原生插件",true),OtherPlugin("其他插件",true),Bridge("授权兼容引擎"),Runtime("内置 Type 4 引擎"),
     NativeDouban("豆瓣影视目录"),Native360("360影视目录"),NativeHtml("网页影视目录"),NativeBili("哔哩影视目录");
 
@@ -34,8 +34,8 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
             // FongMi BaseLoader.isJs(): decided by the api alone (xxx.js, xxx.js?ver=1), not by type.
             // Mark it explicitly instead of mistaking the script URL for a CMS API.
             if(SourceImportRules.isJsApi(api))return JavaScript
-            // FongMi 的 node: 脚本需要 Node.js 运行时，本应用未内置，不能按 .js 后缀误判成 QuickJS。
-            if(api.startsWith("node:",true))return OtherPlugin
+            // FongMi 的 node: 脚本走外部 Node.js 运行时模块，不能按 .js 后缀误判成 QuickJS。
+            if(api.startsWith("node:",true))return Node
             val ext=site.optJSONObject("ext")
             val declared=ext?.optString("format").orEmpty().lowercase(Locale.ROOT)
             when(api.lowercase(Locale.ROOT)){

@@ -95,6 +95,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var pythonBusy by remember{mutableStateOf(false)}
+    var nodeBusy by remember{mutableStateOf(false)}
     var draft by remember{mutableStateOf<SourceDraft?>(null)}
     var message by remember{mutableStateOf<String?>(null)}
     var manage by remember{mutableStateOf(false)}
@@ -311,7 +312,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                         if(failed>0)append("，${failed} 个接口不可用")
                         val sample=imported.firstOrNull{it.state==SourceImportState.Failed&&it.notice.isNotBlank()}
                         if(ready==0&&failed>0&&sample!=null)append("。\n“"+sample.name.take(18)+"”的失败原因："+sample.notice.take(140))
-                        else if(ready==0&&pending>0)append("。\n这些站点依赖 Python/JS 等插件运行时，当前内置引擎还不能运行。")
+                        else if(ready==0&&pending>0)append("。\n这些站点依赖 Python/Node.js/JS 等插件运行时，当前内置引擎还不能运行。")
                         else append("。\n已按类型分流；实际媒体播放以接口返回为准。")
                     }
                 }
@@ -748,6 +749,18 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                             }
                         }
                     }){Text(when{pythonBusy->"正在下载Python引擎…";PythonModuleInstaller.isInstalled(context)->"Python引擎已安装";else->"安装Python引擎"})}
+                    TextButton(enabled=!nodeBusy&&!busy,onClick={
+                        if(NodeModuleInstaller.isInstalled(context))message="Node.js 运行模块已安装，可点「重新识别」恢复 Node.js 站源"
+                        else{
+                            nodeBusy=true
+                            scope.launch{
+                                val result=withContext(Dispatchers.IO){runCatching{NodeModuleInstaller.download(context)}}
+                                nodeBusy=false
+                                result.onSuccess{NodeModuleInstaller.install(context,it)}
+                                    .onFailure{message="Node.js 引擎下载失败："+(it.localizedMessage?:"未知错误")}
+                            }
+                        }
+                    }){Text(when{nodeBusy->"正在下载Node.js引擎…";NodeModuleInstaller.isInstalled(context)->"Node.js引擎已安装";else->"安装Node.js引擎"})}
                     TextButton(enabled=!busy&&visibleSources.any{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()},onClick={connectRuntime(visibleSources.filter{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()})}){Text("重新识别")}
                 }
             }

@@ -224,6 +224,20 @@ internal object SourceCatalog{
                     .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
                 continue
             }
+            // FongMi Node.js 运行时站源（node:xxx.js）：交给外部 Node.js 模块执行。
+            // FongMi NodeLoader 原样把 api（含 node: 前缀）传给模块；这里只把相对脚本地址补成绝对地址。
+            if(context!=null&&siteApi.startsWith("node:",true)){
+                val rawNode=siteApi.substring(5).trim()
+                val resolved=resolve(base,rawNode)
+                val nodeApi=if(resolved.isNotBlank())"node:$resolved" else siteApi
+                val entry=pending(title,sid,inferred,"Node.js 站源",origin=url)
+                    .copy(stationKey=stationKey,engine=SourceEngine.Node)
+                val bound=runCatching{SourceRuntimeClient.registerNode(context,entry,nodeApi)}
+                result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,
+                    notice=it.localizedMessage?:"Node.js 站源未返回兼容目录",url=resolved.ifBlank{rawNode})}
+                    .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
             // FongMi Python 运行时站源（./py/xxx.py）：交给外部 Python 模块执行。
             if(context!=null&&siteApi.endsWith(".py",true)&&!siteApi.startsWith("csp_",true)){
                 val pyUrl=resolve(base,siteApi)
@@ -244,11 +258,6 @@ internal object SourceCatalog{
                 val bound=runCatching{SourceRuntimeClient.registerJar(context,entry,siteJar,siteApi,extValue)}
                 result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,notice=it.localizedMessage?:"插件站源未返回有效目录",url=siteJar.substringBefore(";md5;"))}
                     .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
-                continue
-            }
-            if(siteApi.startsWith("node:",true)){
-                result.add(pending(title,sid,inferred,"该站点使用 Node.js（node:）脚本接口，当前版本没有内置 Node.js 运行时。",origin=url)
-                    .copy(stationKey=stationKey,engine=SourceEngine.OtherPlugin,playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
                 continue
             }
             if(engine==SourceEngine.Csp&&siteJar.isBlank()){

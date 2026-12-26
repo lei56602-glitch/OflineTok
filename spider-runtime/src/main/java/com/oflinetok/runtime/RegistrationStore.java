@@ -73,6 +73,16 @@ final class RegistrationStore {
                 .put("extend",extend).put("siteKey",key.isBlank()?id:key));
         return id;
     }
+    /** Registers a FongMi Node.js runtime site (api starts with "node:"). */
+    synchronized String registerNode(String origin,String key,String name,String api) throws Exception{
+        origin=required(origin,8192);name=required(name,256);api=required(api,8192);
+        if(!api.startsWith("node:")||api.length()<=5||api.chars().anyMatch(c->c<=32||c==127))throw new IllegalArgumentException("Node.js 站源需要 node: 脚本地址");
+        if(key.length()>256)throw new IllegalArgumentException("Node.js 站源标识过长");
+        String id=UUID.nameUUIDFromBytes((origin+"\n"+(key.isEmpty()?name:key)+"\n"+name+"\n"+api).getBytes(StandardCharsets.UTF_8)).toString();
+        NodeCatalog.get().remove(id);
+        write(id,new JSONObject().put("kind","node").put("api",api).put("siteKey",key.isBlank()?id:key));
+        return id;
+    }
     boolean isJar(String id){
         try{
             File data=file(id);
@@ -81,7 +91,7 @@ final class RegistrationStore {
             return "jar".equals(value.optString("kind","http"));
         }catch(Throwable e){return false;}
     }
-    synchronized void remove(String id){if(id!=null&&id.matches("[a-f0-9-]{36}")){JarCatalog.remove(id);QuickJsCatalog.remove(id);PythonCatalog.remove(id);file(id).delete();}}
+    synchronized void remove(String id){if(id!=null&&id.matches("[a-f0-9-]{36}")){JarCatalog.remove(id);QuickJsCatalog.remove(id);PythonCatalog.remove(id);NodeCatalog.get().remove(id);file(id).delete();}}
     Spider open(Context context,String id) throws Exception{
         if(id==null||!id.matches("[a-f0-9-]{36}"))throw new IllegalArgumentException("registration ID");
         File data=file(id);
@@ -98,6 +108,9 @@ final class RegistrationStore {
         if("py".equals(value.optString("kind","http"))){
             return new JarCatalogSpider(PythonCatalog.spider(id,value.getString("api"),value.optString("extend"),value.optString("siteKey",id)));
         }
+        if("node".equals(value.optString("kind","http"))){
+            return new JarCatalogSpider(NodeCatalog.get().spider(id,value.getString("api"),value.optString("siteKey",id)));
+        }
         return new HttpCatalogSpider(https(value.getString("endpoint")),value.optString("extend"));
     }
     /** Loads the jar spider that belongs to a proxy siteKey so /proxy?siteKey=... can reach it. */
@@ -110,9 +123,10 @@ final class RegistrationStore {
                 String id=f.getName().substring(0,f.getName().length()-5);
                 JSONObject value=new JSONObject(new String(Files.readAllBytes(f.toPath()),StandardCharsets.UTF_8));
                 String kind=value.optString("kind");
-                if(!"jar".equals(kind)&&!"py".equals(kind))continue;
+                if(!"jar".equals(kind)&&!"py".equals(kind)&&!"node".equals(kind))continue;
                 if(!siteKey.equals(value.optString("siteKey")))continue;
                 if("py".equals(kind))PythonCatalog.spider(id,value.getString("api"),value.optString("extend"),siteKey);
+                else if("node".equals(kind))NodeCatalog.get().spider(id,value.getString("api"),siteKey);
                 else JarCatalog.spider(context,id,value.getString("jar"),value.getString("api"),value.optString("extend"),siteKey);
             }catch(Throwable ignored){
             }

@@ -65,8 +65,13 @@ internal data class PlayCandidate(
     val headers:Map<String,String> = emptyMap(),
     val playUrlHint:String="",
     val parse:Boolean=false,
-    val jx:Boolean=false
+    val jx:Boolean=false,
+    /** 插件通过 SpiderApi.webParse() 明确要求宿主用网页嗅探解析该页面。 */
+    val webParse:Boolean=false
 )
+
+/** SpiderApi.webParse() 生成的 proxy://webparse?flag=...&url=<base64url> 解析结果。 */
+internal data class WebParseTarget(val pageUrl:String,val flag:String)
 
 internal data class ParseOutcome(val url:String,val headers:Map<String,String> = emptyMap(),val needsSniff:Boolean=false)
 
@@ -188,23 +193,51 @@ internal object TvBoxPlay{
         return PlayCandidate(url,flag,emptyMap(),hint,parse,false)
     }
 
+    /**
+     * 解析 SpiderApi.webParse() 生成的代理标记：proxy://webparse?flag=...&url=<base64url>。
+     * 兼容标准/URL 安全两种 Base64 及缺少 '=' 补位的情况；只接受 http(s) 页面地址。
+     */
+    fun decodeWebParse(raw:String):WebParseTarget?{
+        val value=raw.trim()
+        if(!value.startsWith("proxy://webparse",true)&&!value.startsWith("proxy:webparse",true))return null
+        val query=value.substringAfter('?',"")
+        if(query.isBlank())return null
+        var encoded="";var flag=""
+        for(part in query.split('&')){
+            val i=part.indexOf('=');if(i<=0)continue
+            val k=part.substring(0,i).lowercase(Locale.ROOT);val v=part.substring(i+1)
+            if(k=="url")encoded=v else if(k=="flag")flag=v
+        }
+        if(encoded.isBlank())return null
+        val text=runCatching{
+            var s=if(encoded.contains('%'))java.net.URLDecoder.decode(encoded,"UTF-8") else encoded
+            s=s.trim().replace('-','+').replace('_','/').trimEnd('=')
+            val pad=(4-s.length%4)%4
+            String(java.util.Base64.getDecoder().decode(s+"=".repeat(pad)),Charsets.UTF_8).trim()
+        }.getOrNull().orEmpty()
+        if(text.isBlank()||text.length>8192||!(text.startsWith("http://",true)||text.startsWith("https://",true)))return null
+        val decodedFlag=runCatching{if(flag.contains('%'))java.net.URLDecoder.decode(flag,"UTF-8") else flag}.getOrDefault("").trim().take(128)
+        return WebParseTarget(text,decodedFlag)
+    }
+
     /** Normalizes a Type-4 / spider `playerContent` JSON like TVBoxOSC normalizePlayerResult(). */
     fun runtimeCandidate(json:JSONObject):PlayCandidate?{
         val raw=json.opt("url")
+        fun usable(v:String)=v.startsWith("http://",true)||v.startsWith("https://",true)||v.startsWith("video://",true)||v.startsWith("proxy://webparse",true)
         var url=when(raw){
             is JSONArray->{
                 // TVBox quality list: [name1, url1, name2, url2, ...]
                 var picked=""
                 var i=1
-                while(i<raw.length()){val v=raw.optString(i).trim();if(v.startsWith("http://",true)||v.startsWith("https://",true)||v.startsWith("video://",true)){picked=v;break};i+=2}
-                if(picked.isBlank())picked=(0 until raw.length()).map{raw.optString(it).trim()}.firstOrNull{it.startsWith("http://",true)||it.startsWith("https://",true)||it.startsWith("video://",true)}.orEmpty()
+                while(i<raw.length()){val v=raw.optString(i).trim();if(usable(v)){picked=v;break};i+=2}
+                if(picked.isBlank())picked=(0 until raw.length()).map{raw.optString(it).trim()}.firstOrNull{usable(it)}.orEmpty()
                 picked
             }
             is String->{
                 val s=raw.trim()
                 if(s.startsWith("["))runCatching{
                     val a=JSONArray(s);var picked="";var i=1
-                    while(i<a.length()){val v=a.optString(i).trim();if(v.startsWith("http://",true)||v.startsWith("https://",true)||v.startsWith("video://",true)){picked=v;break};i+=2}
+                    while(i<a.length()){val v=a.optString(i).trim();if(usable(v)){picked=v;break};i+=2}
                     picked
                 }.getOrDefault(s) else s
             }
@@ -212,13 +245,20 @@ internal object TvBoxPlay{
         }
         url=url.trim()
         if(url.isBlank())return null
+        // 插件声明“该页面交给宿主网页嗅探”：解码成页面地址并标记 webParse，优先走 WebView 嗅探。
+        decodeWebParse(url)?.let{target->
+            val mergedFlag=target.flag.ifBlank{json.optString("flag").trim()}
+            return PlayCandidate(target.pageUrl,mergedFlag,headersOf(json),"",true,false,true)
+        }
         var parse=json.has("parse")&&json.optInt("parse",0)==1
         if(url.startsWith("video://",true)){url=url.substring(8);parse=true}
         if(!(url.startsWith("http://",true)||url.startsWith("https://",true)))return null
         val playUrl=json.optString("playUrl").trim()
         val jx=json.optInt("jx",0)==1
-        if(!json.has("parse")&&playUrl.isBlank()&&!isVideoUrl(url))parse=true
-        return PlayCandidate(url,json.optString("flag").trim(),headersOf(json),playUrl,parse||jx,jx)
+        // 本地 /proxy 代理地址本身就是要播放/转发的地址，不能再送进解析器或 WebView。
+        val localProxy=(url.startsWith("http://127.0.0.1:",true)||url.startsWith("http://localhost:",true))&&url.contains("/proxy",true)
+        if(!json.has("parse")&&playUrl.isBlank()&&!localProxy&&!isVideoUrl(url))parse=true
+        return PlayCandidate(url,json.optString("flag").trim(),headersOf(json),playUrl,parse||jx,jx,false)
     }
 
     /**

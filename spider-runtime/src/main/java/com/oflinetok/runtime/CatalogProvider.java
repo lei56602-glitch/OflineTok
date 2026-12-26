@@ -54,6 +54,8 @@ public final class CatalogProvider extends ContentProvider {
                 id=store.registerJs(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"api",8192),string(b,"extend",16000));
             }else if("py".equals(b.getString("kind","http"))){
                 id=store.registerPy(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"api",8192),string(b,"extend",16000));
+            }else if("node".equals(b.getString("kind","http"))){
+                id=store.registerNode(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"api",8192));
             }else{
                 id=store.register(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"endpoint",8192),string(b,"extend",16000));
             }

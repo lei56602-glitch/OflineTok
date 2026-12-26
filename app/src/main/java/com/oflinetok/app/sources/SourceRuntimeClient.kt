@@ -74,6 +74,27 @@ internal object SourceRuntimeClient {
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"Python 站源没有返回影视目录"}
         return result
     }
+    /**
+     * FongMi Node.js 运行时站源（api 以 node: 开头）。脚本由外部 Node.js 模块执行，
+     * 宿主只登记 api 并把站点调用转发给 :catalog 进程里的 NodeCatalog。
+     */
+    fun registerNode(context:Context,old:MediaSource,api:String):MediaSource{
+        val value=api.trim()
+        require(value.startsWith("node:",true)&&value.length in 6..8192&&value.none{it.isWhitespace()||it.code<32}){"Node.js 站源地址无效"}
+        val script=SourceAddress.parse(value.substring(5))?.toString().orEmpty()
+        val (id,json)=invoke(context,"register",Bundle().apply{
+            putString("kind","node")
+            putString("origin",old.origin.ifBlank{script.ifBlank{value}})
+            putString("key",old.stationKey)
+            putString("name",old.name.take(256))
+            putString("api",value)
+        })
+        val result=SourceRuntimeCodec.catalog(
+            old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Node,url=script,
+                cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
+        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"Node.js 站源没有返回影视目录"}
+        return result
+    }
     /** Registers a TVBox spider JAR site (type 3 / csp_*): "url;md5;hash". */
     fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
         val parts=jar.trim().split(";md5;",limit=2)
@@ -157,7 +178,7 @@ internal object SourceRuntimeClient {
     }
     fun detail(context:Context,source:MediaSource,item:SourceMedia):SourceMedia{
         val (_,json)=invoke(context,"detail",Bundle().apply{putString("id",source.runtimeId);putString("remoteId",item.remoteId)})
-        return SourceRuntimeCodec.detail(item,source.runtimeId,json,if(source.engine==SourceEngine.JavaScript)source.url else source.origin.ifBlank{source.url})
+        return SourceRuntimeCodec.detail(item,source.runtimeId,json,if((source.engine==SourceEngine.JavaScript||source.engine==SourceEngine.Node))source.url else source.origin.ifBlank{source.url})
     }
     fun play(context:Context,line:String):String{
         val (id,flag,remote)=SourceRuntimeCodec.decode(line)
@@ -218,7 +239,7 @@ internal object SourceRuntimeCodec{
             if(id.isBlank()||id.length>4096||title.isBlank())null else {
                 val category=field(o,"type_name","vod_class").ifBlank{group}
                 val kind=if(base==SourceKind.Film)SourceImportRules.categoryKind(category)else base
-                SourceMedia(id,title,cover(o,if(source.engine==SourceEngine.JavaScript)source.url else source.origin.ifBlank{source.url}),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
+                SourceMedia(id,title,cover(o,if((source.engine==SourceEngine.JavaScript||source.engine==SourceEngine.Node))source.url else source.origin.ifBlank{source.url}),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
             }
         }.distinctBy{it.id}
         val fallback=json.optString("_xiaoliFallbackCategory")

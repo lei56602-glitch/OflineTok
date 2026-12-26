@@ -138,6 +138,34 @@ class TvBoxPlayTest{
         assertEquals(emptyMap<String,String>(),TvBoxPlay.scopedHeaders(mapOf("Cookie" to "secret"),"invalid","https://parser.invalid/"))
     }
 
+    @Test fun webParseMarkerIsDecodedForSniffing(){
+        val page="https://v.qq.com/x/cover/demo.html?x=1&y=2"
+        val encoded=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(page.toByteArray(Charsets.UTF_8))
+        val marker="proxy://webparse?flag=qq&url=$encoded"
+        val decoded=TvBoxPlay.decodeWebParse(marker)
+        assertNotNull(decoded)
+        assertEquals(page,decoded!!.pageUrl)
+        assertEquals("qq",decoded.flag)
+        val candidate=TvBoxPlay.runtimeCandidate(JSONObject().put("parse",0).put("url",marker).put("header",JSONObject().put("Referer","https://v.qq.com")))
+        assertNotNull(candidate)
+        assertEquals(page,candidate!!.url)
+        assertEquals("qq",candidate.flag)
+        assertTrue(candidate.parse)
+        assertTrue(candidate.webParse)
+        assertEquals("https://v.qq.com",candidate.headers["Referer"])
+        // 非 http(s) 页面与非法 Base64 一律拒绝
+        val bad=java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("file:///data/secret".toByteArray(Charsets.UTF_8))
+        assertNull(TvBoxPlay.decodeWebParse("proxy://webparse?url=$bad"))
+        assertNull(TvBoxPlay.decodeWebParse("proxy://webparse?url=%%%"))
+        assertNull(TvBoxPlay.decodeWebParse("https://example.invalid/webparse?url=$encoded"))
+        // 本地 /proxy 地址不进入解析链
+        val local=JSONObject().put("url","http://127.0.0.1:9978/proxy?do=jar&siteKey=abc&id=1")
+        val localCandidate=TvBoxPlay.runtimeCandidate(local)
+        assertNotNull(localCandidate)
+        assertFalse(localCandidate!!.parse)
+        assertEquals("http://127.0.0.1:9978/proxy?do=jar&siteKey=abc&id=1",localCandidate.url)
+    }
+
     @Test fun headerMergeOverridesCaseInsensitively(){
         val merged=TvBoxPlay.mergeHeaders(mapOf("Referer" to "https://old.invalid","User-Agent" to "A"),mapOf("referer" to "https://new.invalid","Cookie" to "x=y"))
         assertEquals("https://new.invalid",merged["referer"]?:merged["Referer"])

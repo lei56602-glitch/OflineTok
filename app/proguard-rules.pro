@@ -7,4 +7,6 @@
 # TVBox spider SDK: runtime-loaded plugin JARs call these classes by name.
 -keep class com.github.catvod.** { *; }
 -keep class com.fongmi.quickjs.host.** { *; }
+# Node.js 运行时模块按类名绑定宿主 NodeService。
+-keep class com.fongmi.android.tv.api.node.** { *; }
 -keep class com.oflinetok.runtime.** { *; }

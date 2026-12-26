@@ -72,6 +72,13 @@ internal object SourcePlayResolver{
         val http=candidate.url.startsWith("http://",true)||candidate.url.startsWith("https://",true)
         if(!http)return@withContext ResolvedStream(candidate.url,candidate.headers)
         if(candidate.parse.not()&&candidate.jx.not())return@withContext ResolvedStream(candidate.url,candidate.headers)
+        // 插件通过 SpiderApi.webParse() 明确要求宿主网页解析：直接用 WebView 嗅探该页面并取媒体地址。
+        if(candidate.webParse){
+            if(context==null)error("当前环境无法启动网页解析")
+            val sniffed=WebSniffResolver.sniff(context,candidate.url,candidate.headers,15000)
+            if(sniffed!=null)return@withContext ResolvedStream(sniffed,withCookie(TvBoxPlay.scopedHeaders(candidate.headers,candidate.url,sniffed),sniffed),"网页解析")
+            error("网页解析没有拿到视频地址")
+        }
         val rules=TvBoxPlay.selectRules(source?.parsers.orEmpty(),flag,candidate.playUrlHint,candidate.jx)
         val errors=mutableListOf<String>()
         if(rules.isEmpty()){

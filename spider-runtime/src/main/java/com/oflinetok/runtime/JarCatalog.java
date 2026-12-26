@@ -299,8 +299,9 @@ final class JarCatalog {
     static Object[] proxy(Map<String, String> params) {
         Object[] result = routeProxy(params, SITE_PROXIES, PROXIES, AMBIGUOUS_PROXY_KEYS);
         if (result != null) return result;
-        // Python 运行时站源的本地代理（do=py&siteKey=...）。
-        return PythonCatalog.proxy(params);
+        // Python / Node.js 运行时站源的本地代理（do=py、siteKey=...）。
+        Object[] python = PythonCatalog.proxy(params);
+        return python != null ? python : NodeCatalog.get().proxy(params);
     }
 
     /** Factored out so multi-plugin and duplicate-site routing can be tested offline. */
