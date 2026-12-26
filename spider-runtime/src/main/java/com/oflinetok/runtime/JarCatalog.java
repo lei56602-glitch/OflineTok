@@ -48,6 +48,10 @@ final class JarCatalog {
     private static final ConcurrentHashMap<String, Object> LOCKS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Spider> SPIDERS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, FongMiCompatHost> HOSTS = new ConcurrentHashMap<>();
+    // Route each /proxy request to the JAR that owns its siteKey, not a random loaded plugin.
+    private static final ConcurrentHashMap<String, Method> SITE_PROXIES = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, String> REGISTRATION_SITES = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> AMBIGUOUS_PROXY_KEYS = ConcurrentHashMap.newKeySet();
 
     private JarCatalog() {
     }
@@ -253,6 +257,17 @@ final class JarCatalog {
             } catch (Throwable ignored) {
             }
             spider.init(context, ext == null ? "" : ext);
+            // FongMi/CatVod local proxy URLs identify their spider by siteKey.
+            Method proxy = PROXIES.values().stream()
+                    .filter(m -> m.getDeclaringClass().getClassLoader() == loader)
+                    .findFirst().orElse(null);
+            if (proxy != null && !AMBIGUOUS_PROXY_KEYS.contains(siteKey)) {
+                SITE_PROXIES.merge(siteKey, proxy, (existing, incoming) -> {
+                    if (existing != incoming) AMBIGUOUS_PROXY_KEYS.add(siteKey);
+                    return existing;
+                });
+            }
+            REGISTRATION_SITES.put(id, siteKey);
             SPIDERS.put(id, spider);
             return spider;
         }
@@ -261,6 +276,11 @@ final class JarCatalog {
     static void remove(String id) {
         HOSTS.remove(id);
         Spider spider = SPIDERS.remove(id);
+        String siteKey = REGISTRATION_SITES.remove(id);
+        if (siteKey != null && !REGISTRATION_SITES.containsValue(siteKey)) {
+            SITE_PROXIES.remove(siteKey);
+            AMBIGUOUS_PROXY_KEYS.remove(siteKey);
+        }
         if (spider != null) {
             try {
                 spider.destroy();
@@ -269,15 +289,30 @@ final class JarCatalog {
         }
     }
 
-    /** Dispatches a local /proxy request to whichever loaded spider package handles it. */
+    /** Never route site-keyed traffic through unrelated plugin proxy handlers. */
     static Object[] proxy(Map<String, String> params) {
-        for (Method method : PROXIES.values()) {
-            try {
-                Object result = method.invoke(null, params);
-                if (result instanceof Object[] array && array.length > 0) return array;
-            } catch (Throwable ignored) {
-            }
+        return routeProxy(params, SITE_PROXIES, PROXIES, AMBIGUOUS_PROXY_KEYS);
+    }
+
+    /** Factored out so multi-plugin and duplicate-site routing can be tested offline. */
+    static Object[] routeProxy(Map<String, String> params, Map<String, Method> siteMethods,
+            Map<String, Method> allMethods, java.util.Set<String> ambiguousKeys) {
+        String siteKey = params.get("siteKey");
+        if (siteKey != null && !siteKey.isBlank()) {
+            if (ambiguousKeys.contains(siteKey)) return null;
+            return proxyInvoke(siteMethods.get(siteKey), params);
         }
-        return null;
+        // Legacy proxy URLs without a site key can only select an unambiguous handler.
+        return allMethods.size() == 1 ? proxyInvoke(allMethods.values().iterator().next(), params) : null;
+    }
+
+    private static Object[] proxyInvoke(Method method, Map<String, String> params) {
+        if (method == null) return null;
+        try {
+            Object result = method.invoke(null, params);
+            return result instanceof Object[] array && array.length > 0 ? array : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 }

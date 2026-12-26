@@ -107,18 +107,39 @@ internal object SourceCatalog{
      * its ext files and other relative entries become absolute http(s) addresses.
      */
     internal fun resolveConfigPaths(base:String,text:String):String{
-        if(!base.startsWith("http://",true)&&!base.startsWith("https://",true))return text
-        if(!text.trimStart().startsWith("{")||(!text.contains("./")&&!text.contains("../")))return text
-        var data=text
-        if(data.contains("../")){
-            val parent=SourceAddress.resolve(base,"../")?.toString().orEmpty()
-            if(parent.isNotEmpty())data=data.replace("../",parent)
+        // Only resolve JSON values that are themselves relative paths. A global text
+        // replacement also rewrites existing absolute URLs containing /../, escaped
+        // script bodies, poster descriptions, and search parameters.
+        if(SourceAddress.parse(base)==null||!text.trimStart().startsWith("{")||
+            (!text.contains("./")&&!text.contains("../")))return text
+        val root=runCatching{JSONTokener(text.trim().removePrefix("\uFEFF")).nextValue() as? JSONObject}.getOrNull()?:return text
+        fun resolveValue(raw:String):String{
+            val segments=raw.split(";md5;",limit=2)
+            val relative=segments.first().trim()
+            if(!relative.startsWith("./")&&!relative.startsWith("../"))return raw
+            val absolute=SourceAddress.resolve(base,relative)?.toString()?:return raw
+            if(segments.size==1)return absolute
+            val checksum=segments[1].trim()
+            val hash=if(checksum.startsWith("./")||checksum.startsWith("../"))
+                SourceAddress.resolve(base,checksum)?.toString()?:checksum else checksum
+            return absolute+";md5;"+hash
         }
-        if(data.contains("./")){
-            val dir=SourceAddress.resolve(base,"./")?.toString().orEmpty()
-            if(dir.isNotEmpty())data=data.replace("./",dir)
+        val pathFields=setOf("spider","jar","ext","api","url","wallpaper","logo","src",
+            "cover","image","epg","playurl","siteurl","logourl","logo_template","logotemplate")
+        fun transform(value:Any?,field:String=""):Any?=when(value){
+            is String->if(field.lowercase() in pathFields)resolveValue(value)else value
+            is JSONObject->{
+                val keys=value.keys().asSequence().toList()
+                keys.forEach{key->value.put(key,transform(value.opt(key),key))}
+                value
+            }
+            is JSONArray->{
+                for(i in 0 until value.length())value.put(i,transform(value.opt(i),field))
+                value
+            }
+            else->value
         }
-        return data
+        return (transform(root) as JSONObject).toString()
     }
     fun importSources(name:String,url:String,text:String,kind:SourceKind?,id:String=UUID.randomUUID().toString(),base:String=url,access:SourceAccess=SourceAccess(),context:Context?=null):List<MediaSource>{
         val detected=SourceFormat.byContent(text)
