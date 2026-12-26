@@ -1,0 +1,24 @@
+name: Stage4 patch
+
+on:
+  push:
+    paths:
+      - .github/workflows/stage4-patch.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply stage4 patch
+        run: |
+          python3 tools/apply-stage4.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A app docs
+          git diff --cached --quiet || git commit -m "feat: 小李视频 preview51 第四阶段 短剧竖屏默认全屏"
+          git push origin HEAD:main
