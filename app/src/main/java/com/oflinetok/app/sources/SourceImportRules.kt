@@ -69,7 +69,11 @@ internal object SourceImportRules{
         if(sites!=null)for(i in 0 until minOf(sites.length(),100)){
             val site=sites.optJSONObject(i)?:continue
             val engine=SourceEngine.site(site)
-            val compatible=hasJarRuntime(site,root.optString("spider"))||
+            // A simple XBPQ HTML rule can be interpreted declaratively without a
+            // spider package; its actual capabilities are verified during import.
+            val declarativeXbpq=site.optString("api").equals("csp_XBPQ",true)&&
+                SourceAddress.parse(site.optString("ext"))!=null
+            val compatible=declarativeXbpq||hasJarRuntime(site,root.optString("spider"))||
                 engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)||
                 siteEndpoint(site)!=null
             result.add(SourceImportInfo(siteKind(site),if(compatible)SourceImportState.Unverified else SourceImportState.Unsupported))
