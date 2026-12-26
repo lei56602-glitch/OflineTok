@@ -1,0 +1,23 @@
+name: Cleanup V3 helpers 2
+
+on:
+  push:
+    paths:
+      - .github/workflows/cleanup-v3b.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  clean:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove temporary helper files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -q .github/workflows/cleanup-v3b.yml .github/workflows/cleanup-v3.yml .github/workflows/release-v3.yml .github/workflows/release-v3-retry.yml tools/patch-build.py tools/apply-stage6.py || true
+          git diff --cached --quiet || git commit -m "chore: 清理 V3.0 临时发布辅助文件"
+          git push origin HEAD:main || true
