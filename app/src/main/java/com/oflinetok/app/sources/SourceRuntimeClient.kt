@@ -90,7 +90,7 @@ internal object SourceRuntimeClient {
     }
     fun detail(context:Context,source:MediaSource,item:SourceMedia):SourceMedia{
         val (_,json)=invoke(context,"detail",Bundle().apply{putString("id",source.runtimeId);putString("remoteId",item.remoteId)})
-        return SourceRuntimeCodec.detail(item,source.runtimeId,json)
+        return SourceRuntimeCodec.detail(item,source.runtimeId,json,source.origin.ifBlank{source.url})
     }
     fun play(context:Context,line:String):String{
         val (id,flag,remote)=SourceRuntimeCodec.decode(line)
@@ -109,7 +109,8 @@ internal object SourceRuntimeCodec{
     const val PREFIX="runtime-item:"
     private val idPattern=Regex("[a-f0-9-]{36}")
     private fun field(o:JSONObject,vararg keys:String)=keys.firstNotNullOfOrNull{k->o.optString(k).trim().takeIf{it.isNotBlank()&&it!="null"}}.orEmpty()
-    private fun cover(o:JSONObject):String=SourceAddress.request(field(o,"vod_pic","cover","pic")).orEmpty()
+    /** FongMi-compatible poster lookup: relative and nested artwork from a trusted source origin. */
+    private fun cover(o:JSONObject,base:String):String=SourceArtwork.jsonCover(base,o).let{SourceAddress.request(it).orEmpty()}
     private fun array(json:JSONObject,key:String)=json.optJSONArray(key)?:JSONArray()
     private fun rows(json:JSONObject)=array(json,"list").let{a->(0 until minOf(a.length(),500)).mapNotNull{a.optJSONObject(it)}}
     fun catalog(source:MediaSource,json:JSONObject,page:Int,group:String):MediaSource{
@@ -125,7 +126,7 @@ internal object SourceRuntimeCodec{
             if(id.isBlank()||id.length>4096||title.isBlank())null else {
                 val category=field(o,"type_name","vod_class").ifBlank{group}
                 val kind=if(base==SourceKind.Film)SourceImportRules.categoryKind(category)else base
-                SourceMedia(id,title,cover(o),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
+                SourceMedia(id,title,cover(o,source.origin.ifBlank{source.url}),category,field(o,"vod_content","vod_blurb","description"),kind,emptyList(),remoteId=id,metadata=SourceMetadata.parse(o))
             }
         }.distinctBy{it.id}
         return source.copy(kind=base,items=items,categories=cats,categoryNames=cats.keys.toList(),cms=true,
@@ -143,7 +144,7 @@ internal object SourceRuntimeCodec{
         require(idPattern.matches(id)&&flag.length<=256&&remote.isNotBlank()&&remote.length<=8192)
         return Triple(id,flag,remote)
     }
-    fun detail(item:SourceMedia,runtimeId:String,json:JSONObject):SourceMedia{
+    fun detail(item:SourceMedia,runtimeId:String,json:JSONObject,origin:String=""):SourceMedia{
         val row=rows(json).firstOrNull{field(it,"vod_id","id")==item.remoteId}
             ?:error("引擎没有返回匹配的影视详情")
         val flags=field(row,"vod_play_from").split("$$$")
@@ -161,7 +162,7 @@ internal object SourceRuntimeCodec{
             }
         }
         require(episodes.isNotEmpty()){"引擎没有返回剧集或线路"}
-        return item.copy(title=field(row,"vod_name","title").ifBlank{item.title},cover=cover(row).ifBlank{item.cover},
+        return item.copy(title=field(row,"vod_name","title").ifBlank{item.title},cover=cover(row,origin).ifBlank{item.cover},
             description=field(row,"vod_content","vod_blurb","description").ifBlank{item.description},
             metadata=SourceMetadata.parse(row).merge(item.metadata),episodes=episodes.map{(title,lines)->SourceEpisode(title,lines.distinctBy{it.url})})
     }
