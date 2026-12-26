@@ -30,7 +30,7 @@ final class QuickJsScriptPolicy {
 
     static String source(String script) {
         if (script == null || script.isBlank() || script.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_SOURCE_BYTES
-                || script.indexOf('\u0000') >= 0) {
+                || script.indexOf((char) 0) >= 0) {
             throw new IllegalArgumentException("JS 脚本为空或体积超限");
         }
         // FongMi ESM imports require its full CatVod host and native wrapper. Never
