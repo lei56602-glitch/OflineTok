@@ -64,6 +64,28 @@ class SourceRuntimeCodecTest{
             SourceRuntimeCodec.detail(item,id,root).episodes.single().lines.single().url).third)
     }
 
+    @Test fun stickyAutoSelectedCategorySurvivesLaterPagesAndRespectsFilters(){
+        val source=MediaSource("local","演示影视","",SourceKind.Film,emptyList(),
+            runtimeId=id,categories=mapOf("热门" to "empty","短剧" to "short","电影" to "film"))
+        val first=JSONObject("""{"class":[{"type_name":"热门","type_id":"empty"},{"type_name":"短剧","type_id":"short"},{"type_name":"电影","type_id":"film"}],
+            "list":[{"vod_id":"one","vod_name":"演示短剧","type_name":"短剧"}],
+            "page":1,"pagecount":3,"_xiaoliFallbackCategory":"short"}""")
+        val initial=SourceRuntimeCodec.catalog(source,first,1,"")
+        assertEquals("short",initial.runtimeAutoCategory)
+        assertEquals("",SourceRuntimeCodec.categoryForRequest(initial,1,"",""))
+        assertEquals("short",SourceRuntimeCodec.categoryForRequest(initial,2,"",""))
+        assertEquals("film",SourceRuntimeCodec.categoryForRequest(initial,2,"电影",""))
+        assertEquals("",SourceRuntimeCodec.categoryForRequest(initial,2,"","演示"))
+        assertEquals("",SourceRuntimeCodec.categoryForRequest(source,2,"",""))
+        val second=SourceRuntimeCodec.catalog(initial,JSONObject("""{"list":[{"vod_id":"two","vod_name":"后续集"}],"page":2,"pagecount":3}"""),2,"")
+        assertEquals("short",second.runtimeAutoCategory)
+        assertEquals("short",SourceRuntimeCodec.categoryForRequest(second,3,"",""))
+        // Refreshing an unfiltered first page with no fallback clears a stale selection.
+        val refreshed=SourceRuntimeCodec.catalog(second,JSONObject("""{"list":[{"vod_id":"new","vod_name":"热门新剧"}]}"""),1,"")
+        assertEquals("",refreshed.runtimeAutoCategory)
+        assertEquals("",SourceRuntimeCodec.categoryForRequest(refreshed,2,"",""))
+    }
+
     @Test fun directMediaOnly(){
         assertEquals("https://example.invalid/test.mp4",SourceRuntimeCodec.playUrl(JSONObject("""{"parse":0,"url":"https://example.invalid/test.mp4"}""")))
         for(raw in listOf("""{"parse":1,"url":"https://example.invalid/"}""","""{"parse":0,"url":"file:///data/private"}""","""{"parse":0,"url":"https://example.invalid/","header":{"Cookie":"secret"}}""")){
