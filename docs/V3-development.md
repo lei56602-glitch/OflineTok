@@ -44,3 +44,6 @@
 
 
 预览版38（FongMi 播放源内置兼容阶段一）：在当前小李视频播放源的 :catalog 内置 JAR/DEX 引擎中，将 Host.NONE 更换为按站点隔离的 FongMi/CatVod 风格 HTTP Cookie、User-Agent 会话，避免跨站点传播插件 Cookie；目录/详情封面使用 SourceArtwork.jsonCover 解析相对路径和嵌套 poster 对象并以原配置来源为基准。新增 Host 隔离与封面回归测试，CI 执行这些测试。本次不是完整 FongMi/TV 应用移植：仍不具备 QuickJS、Python/Chaquopy、Node 或 Guard 特定原生库，不保证肥猫、饭太硬全部插件能运行；短剧实际选集/封面/播放仍需授权源与 Android 真机分别验收。保留原本地视频、相册、隐私空间及 Compose UI，不强制外部影视TV跳转。后续如复制 FongMi/TV GPL-3.0 源码需检查许可证、声明及依赖。
+
+
+预览版39（FongMi 播放源兼容阶段二）：在小李视频现有影视/短剧播放器中，失败线路按不重复的候选 URL 依次尝试备用线路，不循环回到已失败的线路，也不自动打开外部网页；可手动重新选择线路。播放启动 35 秒未达到可播放状态时，作为可恢复的超时错误，触发上述有限回退。播放器失败页面显示不含完整 URL/凭证的错误类型。TVBox/CatVod 详情接口若只返回单条影视详情且未带原列表 vod_id，则接受这唯一候选；多条不匹配仍报错。已添加回退与详情单元测试。此阶段未移植 QuickJS、Python/Chaquopy 或 Guard 原生模块；肥猫、饭太硬、dj.json 的真实剧集/封面/播放须在授权源及 Android 真机逐项验收，构建成功不等于逐站点可播。保留本地视频、相册和隐私空间及现有界面。
