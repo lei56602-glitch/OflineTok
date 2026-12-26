@@ -16,6 +16,29 @@ class SourceRuntimeCodecTest{
         val detail=SourceRuntimeCodec.detail(row,id,JSONObject().put("list",JSONArray().put(JSONObject().put("vod_id","abc").put("vod_play_from","线路一").put("vod_play_url","第1集"+'$'+"opaque-id"))))
         assertEquals(Triple(id,"线路一","opaque-id"),SourceRuntimeCodec.decode(detail.episodes.single().lines.single().url))
     }
+    @Test fun fongMiArtworkRetainsRelativeAndNestedPoster() {
+        val source=MediaSource("local","影视","",SourceKind.Film,emptyList(),
+            origin="https://example.org/config/dj.json",runtimeId=id)
+        val catalog=JSONObject("""{"list":[{"vod_id":"ep1","vod_name":"剧集",
+            "vod_pic":"../posters/episode.webp"}]}""")
+        val item=SourceRuntimeCodec.catalog(source,catalog,1,"").items.single()
+        assertEquals("https://example.org/posters/episode.webp",item.cover)
+        val details=JSONObject().put("list",JSONArray().put(JSONObject()
+            .put("vod_id","ep1")
+            .put("poster",JSONObject().put("url","./covers/detail.jpg"))
+            .put("vod_play_from","主线")
+            .put("vod_play_url","第一集"+'
+        assertEquals("https://example.invalid/test.mp4",SourceRuntimeCodec.playUrl(JSONObject("""{"parse":0,"url":"https://example.invalid/test.mp4"}""")))
+        for(raw in listOf("""{"parse":1,"url":"https://example.invalid/"}""","""{"parse":0,"url":"file:///data/private"}""","""{"parse":0,"url":"https://example.invalid/","header":{"Cookie":"secret"}}""")){
+            assertTrue(runCatching{SourceRuntimeCodec.playUrl(JSONObject(raw))}.isFailure)
+        }
+    }
+}
++"stream-id")))
+        val detail=SourceRuntimeCodec.detail(item,id,details,source.origin)
+        assertEquals("https://example.org/config/covers/detail.jpg",detail.cover)
+        assertTrue(detail.episodes.isNotEmpty())
+    }
     @Test fun directMediaOnly(){
         assertEquals("https://example.invalid/test.mp4",SourceRuntimeCodec.playUrl(JSONObject("""{"parse":0,"url":"https://example.invalid/test.mp4"}""")))
         for(raw in listOf("""{"parse":1,"url":"https://example.invalid/"}""","""{"parse":0,"url":"file:///data/private"}""","""{"parse":0,"url":"https://example.invalid/","header":{"Cookie":"secret"}}""")){
