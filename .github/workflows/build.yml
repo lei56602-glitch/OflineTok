@@ -44,6 +44,12 @@ jobs:
           fi
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
+            echo "APK signing: persistent release keystore configured" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::No persistent release keystore configured; debug signing may prevent upgrading older installed builds"
+            echo "APK signing: temporary debug key (upgrade compatibility NOT verified)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           VERSION="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
           test -n "$VERSION"
           APK_NAME="小李视频-${VERSION}.apk"
@@ -65,6 +71,16 @@ jobs:
               echo "Verified $entry"
             done
           done
+
+      - name: Check APK signature fingerprint for upgrade compatibility
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name apksigner | sort -V | tail -1)"
+          test -x "$APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK_NAME" | tee "$RUNNER_TEMP/apk-signing-check.txt"
+          grep -F 'Signer #1 certificate SHA-256 digest:' "$RUNNER_TEMP/apk-signing-check.txt" >> "$GITHUB_STEP_SUMMARY"
+          echo "An APK only updates an installed app if package name and certificate fingerprint match." >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
