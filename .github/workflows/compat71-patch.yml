@@ -1,7 +1,9 @@
 name: Compat71 Patch
 on:
   push:
-    paths: ["tools/compat71.patch.gz.b64"]
+    paths:
+      - "tools/compat71.patch.gz.b64"
+      - ".github/workflows/compat71-patch.yml"
   workflow_dispatch:
 
 permissions:
@@ -18,9 +20,10 @@ jobs:
         run: |
           base64 -d tools/compat71.patch.gz.b64 | gunzip > /tmp/compat71.patch
           git apply --exclude=tools/publish-runtime.sh /tmp/compat71.patch
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          chmod +x tools/publish-runtime.sh || true
           git add -A
           if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "feat: 小李视频 3.0.2 接入 FongMi Python 运行时模块（Python 站源 + 安装入口）"
           git push origin HEAD:main
