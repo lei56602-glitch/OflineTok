@@ -8,7 +8,7 @@ import org.json.*;
 import java.util.concurrent.*;
 import com.github.catvod.crawler.Spider;
 
-/** Private in-app data service. No executable registration or external IPC. */
+/** Private in-app data service. JS/JAR registration is limited to same-app IPC. */
 public final class CatalogProvider extends ContentProvider {
     private RegistrationStore store;
     private static volatile CatalogProvider instance;
