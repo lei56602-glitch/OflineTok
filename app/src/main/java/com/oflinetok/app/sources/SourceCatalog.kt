@@ -209,6 +209,20 @@ internal object SourceCatalog{
             // TVBox spider JAR sites (type 3 / csp_*): run the configuration's spider package in the private engine process.
             val siteApi=site.optString("api").trim()
             val siteJar=site.optString("jar").trim().ifBlank{root?.optString("spider").orEmpty().trim()}
+            // Simple QuickJS script sites use the same private catalog protocol as CatVod.
+            // Unsupported FongMi ESM modules report a failure; they are never misread as CMS.
+            if(context!=null&&site.optInt("type",-1)==3&&SourceFormat.byName(siteApi)==SourceFormat.Type.JS){
+                val jsUrl=resolve(base,siteApi)
+                val extRaw=site.opt("ext")
+                val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}
+                val entry=pending(title,sid,inferred,"QuickJS JavaScript 站源",origin=url)
+                    .copy(stationKey=stationKey,engine=SourceEngine.JavaScript)
+                val bound=runCatching{SourceRuntimeClient.registerJs(context,entry,jsUrl,extValue)}
+                result.add(bound.getOrElse{entry.copy(state=SourceImportState.Failed,
+                    notice=it.localizedMessage?:"QuickJS 站源未返回兼容目录",url=jsUrl)}
+                    .copy(playUrl=sitePlayUrl,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
             if(context!=null&&siteApi.startsWith("csp_",true)&&siteJar.isNotBlank()&&siteApi.matches(Regex("csp_[A-Za-z0-9_$]{1,120}"))){
                 val extRaw=site.opt("ext")
                 val extValue=when(extRaw){null,JSONObject.NULL->"";is String->extRaw;else->extRaw.toString()}
