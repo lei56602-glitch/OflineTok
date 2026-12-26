@@ -13,3 +13,6 @@
 *.jks
 /catvod/build/
 /spider-runtime/build/
+/quickjs/build/
+/quickjs/libs/
+/quickjs/src/main/jniLibs/

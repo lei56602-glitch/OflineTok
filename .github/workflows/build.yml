@@ -25,6 +25,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Fetch bundled QuickJS runtime from TV repo
+        run: bash tools/fetch-quickjs-libs.sh
+
       - name: Verify debug build and cover unit tests
         run: |
           chmod +x gradlew
@@ -66,14 +69,12 @@ jobs:
           set -euo pipefail
           unzip -Z1 "$APK_NAME" > "$RUNNER_TEMP/apk-entry-list.txt"
           for abi in arm64-v8a armeabi-v7a; do
-            for library in libquickjs.so libquickjs-android.so; do
-              entry="lib/$abi/$library"
-              if ! grep -Fqx "$entry" "$RUNNER_TEMP/apk-entry-list.txt"; then
-                echo "::error::QuickJS native library missing from release APK: $entry"
-                exit 1
-              fi
-              echo "Verified $entry"
-            done
+            entry="lib/$abi/libquickjs-wrapper.so"
+            if ! grep -Fqx "$entry" "$RUNNER_TEMP/apk-entry-list.txt"; then
+              echo "::error::QuickJS native library missing from release APK: $entry"
+              exit 1
+            fi
+            echo "Verified $entry"
           done
 
       - name: Check APK signature fingerprint for upgrade compatibility
@@ -124,6 +125,9 @@ jobs:
           java-version: 17
 
       - uses: gradle/actions/setup-gradle@v4
+
+      - name: Fetch bundled QuickJS runtime from TV repo
+        run: bash tools/fetch-quickjs-libs.sh
 
       - name: Enable KVM for Android emulator
         run: |

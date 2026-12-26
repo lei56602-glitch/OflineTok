@@ -19,3 +19,4 @@ include(":app")
 
 include(":spider-runtime")
 include(":catvod")
+include(":quickjs")
