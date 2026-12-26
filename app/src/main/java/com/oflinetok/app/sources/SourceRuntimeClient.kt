@@ -49,12 +49,14 @@ internal object SourceRuntimeClient {
         return result
     }
     private fun downloadExt(extend:String):String{
-        val value=extend.trim()
-        if(!value.startsWith("http://",true)&&!value.startsWith("https://",true))return extend
+        val rawValue=extend.trim()
+        if(!rawValue.startsWith("http://",true)&&!rawValue.startsWith("https://",true))return extend
+        // Percent-encode non-ASCII path segments (e.g. /json/乾坤短剧.json) before opening the stream.
+        val value=SourceAddress.parse(rawValue)?.toString()?:rawValue
         return runCatching{
             val conn=java.net.URL(value).openConnection() as java.net.HttpURLConnection
             conn.connectTimeout=8000;conn.readTimeout=15000;conn.instanceFollowRedirects=true
-            conn.setRequestProperty("User-Agent","okhttp/4.12.0")
+            conn.setRequestProperty("User-Agent","okhttp/4.12.0");conn.setRequestProperty("Accept","application/json,text/plain,*/*")
             try{
                 if(conn.responseCode !in 200..299)return@runCatching extend
                 val out=java.io.ByteArrayOutputStream()
