@@ -86,6 +86,15 @@ class SourceRuntimeCodecTest{
         assertEquals("",SourceRuntimeCodec.categoryForRequest(refreshed,2,"",""))
     }
 
+    @Test fun quickJsArtworkUsesScriptOriginNotConfigLocation() {
+        val source=MediaSource("script","同步JS目录","https://scripts.example.invalid/plugins/demo.js",
+            SourceKind.Film,emptyList(),origin="https://config.example.invalid/root/config.json",
+            engine=SourceEngine.JavaScript,runtimeId=id)
+        val result=SourceRuntimeCodec.catalog(source,JSONObject("""{"list":[
+            {"vod_id":"d1","vod_name":"短剧演示","vod_pic":"./covers/hero.webp"}]}"""),1,"")
+        assertEquals("https://scripts.example.invalid/plugins/covers/hero.webp",result.items.single().cover)
+    }
+
     @Test fun directMediaOnly(){
         assertEquals("https://example.invalid/test.mp4",SourceRuntimeCodec.playUrl(JSONObject("""{"parse":0,"url":"https://example.invalid/test.mp4"}""")))
         for(raw in listOf("""{"parse":1,"url":"https://example.invalid/"}""","""{"parse":0,"url":"file:///data/private"}""","""{"parse":0,"url":"https://example.invalid/","header":{"Cookie":"secret"}}""")){
