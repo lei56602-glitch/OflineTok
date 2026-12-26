@@ -10,6 +10,7 @@
 
 ## 已验证
 - 本地编译 + 单测通过；本地用项目密钥重签 arm64 模块成功，APK 内 `runtime.json` 的 29 个文件哈希全部一致、`lib/*.so` 保持未压缩、签名证书与宿主一致。
+- `runtime-module` 发布工作流已成功，两个 ABI 的模块 APK 均可匿名下载。
 
 ## 未验证 / 限制
 - 没有真机/模拟器实跑 Python 站源；`com.fongmi.runtime.python` 模块的 Chaquopy 启动、`assets/chaquopy` 读取、代理回传都依赖真机验证。
