@@ -1,6 +1,7 @@
 package com.oflinetok.app.sources
 
 import org.json.JSONObject
+import java.util.Locale
 
 internal enum class SourceImportState{ Ready, Unverified, Unsupported, Failed }
 internal data class SourceImportInfo(val kind:SourceKind,val state:SourceImportState,val count:Int=1)
@@ -20,21 +21,37 @@ internal object SourceImportRules{
         name.contains("短视频")||name.contains("shortvideo",true)||name.contains("short video",true)->SourceKind.Video
         else->SourceKind.Film
     }
+    /**
+     * FongMi BaseLoader decides the loader from `api` alone, not from `type`:
+     * any api containing `.js` runs on QuickJS, any api starting with `csp_` runs on the JAR loader.
+     * `.json` must never be mistaken for `.js`.
+     */
+    fun isJsApi(raw:String):Boolean{
+        val api=raw.trim()
+        if(api.isEmpty()||api.startsWith("node:",true))return false
+        if(SourceFormat.byName(api)==SourceFormat.Type.JS)return true
+        val lower=api.lowercase(Locale.ROOT)
+        val index=lower.indexOf(".js")
+        if(index<0)return false
+        val next=lower.getOrNull(index+3)
+        return next==null||next=='?'||next=='#'||next=='/'
+    }
     fun siteKind(site:JSONObject):SourceKind{
         val declared=SourceKind.parse(site.optString("kind"))
         if(declared!=null)return declared
         val api=site.optString("api").lowercase()
         if(api in setOf("csp_config","csp_panmarket"))return SourceKind.Plugin
-        val text=(site.optString("name")+" "+site.optString("key")).lowercase()
+        val categories=site.optJSONArray("categories")?.let{a->(0 until minOf(a.length(),80)).map{a.optString(it)}.filter{it.isNotBlank()}.joinToString(" ")}.orEmpty()
+        val text=(site.optString("name")+" "+site.optString("key")+" "+categories).lowercase()
         if(api in setOf("csp_appdrama2","csp_appdrama","csp_djapp"))return SourceKind.Drama
         if(api in setOf("csp_ssspguard","csp_shortvideo"))return SourceKind.Video
         if(api in setOf("csp_allliveguard","csp_alllive","csp_livegzguard","csp_k9580guard","csp_kanqiuguard"))return SourceKind.Live
         if(api in setOf("csp_mydriveguard","csp_woggguard","csp_duopanguard","csp_seedhubguard","csp_pansearch","csp_ypansoguard","csp_bpansoguard","csp_s_zpsguard","csp_kkssguard","csp_uussguard","csp_misou"))return SourceKind.Plugin
         if(api in setOf("csp_musicguard","csp_yuetingguard","csp_kugouguard","csp_panmarket"))return SourceKind.Plugin
         return when{
-            text.contains("短剧")||text.contains("shortdrama")||text.contains("short drama")->SourceKind.Drama
+            text.contains("短剧")||text.contains("微短剧")||text.contains("爽剧")||text.contains("shortdrama")||text.contains("short drama")->SourceKind.Drama
             text.contains("短视频")||text.contains("shortvideo")||text.contains("short video")->SourceKind.Video
-            text.contains("直播")||text.contains("iptv")->SourceKind.Live
+            text.contains("直播")||text.contains("iptv")||text.contains("卫视")||text.contains("央视")||text.contains("电视台")->SourceKind.Live
             text.contains("媒体库")||text.contains("jellyfin")||text.contains("webdav")||text.contains("emby")||text.contains("plex")->SourceKind.Library
             else->SourceKind.Film
         }
@@ -62,6 +79,8 @@ internal object SourceImportRules{
         return spec.startsWith("./")||spec.startsWith("../")||
             SourceAddress.parse(spec)!=null
     }
+    /** A `.js` / `.mjs` api is handled by the bundled QuickJS engine (HTTPS validated again at runtime). */
+    internal fun hasJsRuntime(site:JSONObject):Boolean=isJsApi(site.optString("api"))
     fun inspect(root:JSONObject):List<SourceImportInfo>{
         val sites=root.optJSONArray("sites")
         val lives=root.optJSONArray("lives")
@@ -69,7 +88,7 @@ internal object SourceImportRules{
         if(sites!=null)for(i in 0 until minOf(sites.length(),100)){
             val site=sites.optJSONObject(i)?:continue
             val engine=SourceEngine.site(site)
-            val compatible=hasJarRuntime(site,root.optString("spider"))||
+            val compatible=hasJarRuntime(site,root.optString("spider"))||hasJsRuntime(site)||
                 engine in setOf(SourceEngine.NativeDouban,SourceEngine.Native360,SourceEngine.NativeHtml,SourceEngine.NativeBili)||
                 siteEndpoint(site)!=null
             result.add(SourceImportInfo(siteKind(site),if(compatible)SourceImportState.Unverified else SourceImportState.Unsupported))

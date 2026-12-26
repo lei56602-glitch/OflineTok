@@ -31,9 +31,11 @@ internal enum class SourceEngine(val label:String,val needsProvider:Boolean=fals
         }
         fun site(site:JSONObject):SourceEngine{
             val api=site.optString("api").trim()
-            // FongMi chooses a JavaScript loader when api names a .js module.
+            // FongMi BaseLoader.isJs(): decided by the api alone (xxx.js, xxx.js?ver=1), not by type.
             // Mark it explicitly instead of mistaking the script URL for a CMS API.
-            if(site.optInt("type",-1)==3&&SourceFormat.byName(api)==SourceFormat.Type.JS)return JavaScript
+            if(SourceImportRules.isJsApi(api))return JavaScript
+            // FongMi 的 node: 脚本需要 Node.js 运行时，本应用未内置，不能按 .js 后缀误判成 QuickJS。
+            if(api.startsWith("node:",true))return OtherPlugin
             val ext=site.optJSONObject("ext")
             val declared=ext?.optString("format").orEmpty().lowercase(Locale.ROOT)
             when(api.lowercase(Locale.ROOT)){
@@ -88,16 +90,16 @@ internal object SourceBridgeMerge{
             // On legacy installations the station key was never persisted. An exact unique
             // name within the same original configuration is the only safe fallback.
             val exact=if(bind.key.isNotBlank())group.filter{it.stationKey==bind.key}else emptyList()
-            val candidates=if(exact.isNotEmpty())exact else group.filter{it.stationKey.isBlank()&&bind.name.isNotBlank()&&it.name==bind.name}
-            require(candidates.size==1){"无法唯一匹配当前影院的站源，请核对映射名称与原始配置"}
-            val old=candidates.single()
-            require(old.id !in replaced){"兼容映射包含重复站源"}
-            require(feed.state==SourceImportState.Ready&&feed.items.any{SourceBrowsePolicy.itemAvailable(it)}&&
-                feed.items.any{it.kind==old.kind||old.kind==SourceKind.Plugin||it.kind in setOf(SourceKind.Film,SourceKind.Drama,SourceKind.Video)&&old.kind in setOf(SourceKind.Film,SourceKind.Drama,SourceKind.Video)}){"兼容接口未返回匹配的可用媒体目录"}
-            require(feed.url.startsWith("https://",true)){"兼容引擎必须使用 HTTPS"}
-            replaced[old.id]=feed.copy(id=old.id,name=old.name,origin=old.origin,stationKey=old.stationKey.ifBlank{bind.key},
-                engine=SourceEngine.Bridge,bridgeTarget=null)
+            val target=when{
+                exact.size==1->exact.single()
+                exact.isEmpty()&&bind.key.isBlank()->group.filter{it.name==bind.name}.singleOrNull()
+                else->null
+            }?:continue
+            val connected=feed.copy(id=target.id,origin=target.origin,stationKey=target.stationKey.ifBlank{bind.key},bridgeTarget=null,state=SourceImportState.Ready)
+            replaced[target.id]=connected
         }
-        return SourceBridgeResult(existing.map{replaced[it.id]?:it},replaced.values.toList())
+        require(replaced.isNotEmpty()){"没有可连接的兼容引擎映射站点"}
+        val merged=existing.map{replaced[it.id]?:it}
+        return SourceBridgeResult(merged,merged.filter{replaced.containsKey(it.id)})
     }
 }

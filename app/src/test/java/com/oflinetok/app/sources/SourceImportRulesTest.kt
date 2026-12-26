@@ -44,6 +44,27 @@ class SourceImportRulesTest{
         assertNull(SourceImportRules.siteEndpoint(JSONObject().put("type",3).put("api","https://example.com/code.js")))
         assertEquals("https://example.com/api",SourceImportRules.siteEndpoint(JSONObject().put("type",4).put("api","https://example.com/api")))
     }
+    @Test fun jsSitesAreRecognizedByApiNotByType(){
+        // FongMi BaseLoader.isJs(): api contains .js, whatever "type" says.
+        val site=JSONObject().put("name","短剧JS").put("api","https://cdn.example.invalid/drpy.js?ver=2")
+        assertEquals(SourceEngine.JavaScript,SourceEngine.site(site))
+        assertEquals(SourceEngine.JavaScript,SourceEngine.site(site.put("type",0)))
+        assertEquals(SourceEngine.JavaScript,SourceEngine.site(site.put("api","./js/spider.mjs")))
+        assertTrue(SourceImportRules.isJsApi("https://cdn.example.invalid/a.js"))
+        assertTrue(SourceImportRules.isJsApi("https://cdn.example.invalid/a.js/v1"))
+        assertFalse(SourceImportRules.isJsApi("https://cdn.example.invalid/api.json"))
+        assertFalse(SourceImportRules.isJsApi("node:https://cdn.example.invalid/a.js"))
+        val root=JSONObject().put("sites",JSONArray().put(JSONObject().put("name","JS站").put("api","https://cdn.example.invalid/a.js")))
+        assertEquals(SourceImportState.Unverified,SourceImportRules.inspect(root).single().state)
+    }
+    @Test fun kindUsesCategoriesAndLiveKeywords(){
+        assertEquals(SourceKind.Drama,SourceImportRules.siteKind(JSONObject().put("name","追剧")
+            .put("categories",JSONArray().put("短剧").put("电影"))))
+        assertEquals(SourceKind.Live,SourceImportRules.siteKind(JSONObject().put("name","央视频道")))
+        assertEquals(SourceKind.Live,SourceImportRules.siteKind(JSONObject().put("name","某卫视")))
+        assertEquals(SourceKind.Film,SourceImportRules.siteKind(JSONObject().put("name","热播剧集")
+            .put("categories",JSONArray().put("电影").put("电视剧"))))
+    }
     @Test fun headersStayOnAuthorizedOrigin(){
         val access=SourceAccess("https://example.com:443",authorization="Bearer test")
         assertEquals("Bearer test",access.headers("https://example.com/api")["Authorization"])
