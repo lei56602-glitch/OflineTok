@@ -1,0 +1,29 @@
+name: Apply preview50 cover and catalog patch
+
+on:
+  push:
+    paths:
+      - tools/apply-stage3.py
+      - .github/workflows/stage3-patch.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and commit
+        run: |
+          python3 tools/apply-stage3.py
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/java/com/oflinetok/app/sources/RemoteCoverFetcher.kt app/src/test/java/com/oflinetok/app/sources/RemoteCoverFetcherTest.kt app/build.gradle.kts
+          if git diff --cached --quiet; then
+            echo "nothing to commit"
+          else
+            git commit -m "feat: 小李视频 preview50 封面防盗链重试与过期缓存兜底"
+            git push origin HEAD:main
+          fi
