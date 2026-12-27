@@ -1,0 +1,30 @@
+name: Compat313 Apply
+on:
+  push:
+    paths:
+      - ".github/workflows/compat313-apply.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and apply 3.1.3 patch
+        run: |
+          curl -fsSL --retry 3 -m 120 "https://aka.doubaocdn.com/s/6ElIncUxSu" -o /tmp/compat313.patch.gz.b64
+          sha256sum /tmp/compat313.patch.gz.b64
+          echo "e2f780be76b1a1da3e5bddd3e191c52a5f309a7e0e9722120975ded10e00e778  /tmp/compat313.patch.gz.b64" | sha256sum -c -
+          base64 -d /tmp/compat313.patch.gz.b64 | gunzip > /tmp/compat313.patch
+          git apply /tmp/compat313.patch
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix: 小李视频 3.1.3 导入只登记站源、首次打开再加载，修复一直加载"
+          git push origin HEAD:main
