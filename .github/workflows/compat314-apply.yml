@@ -1,0 +1,30 @@
+name: Compat314 Apply
+on:
+  push:
+    paths:
+      - ".github/workflows/compat314-apply.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and apply 3.1.4 patch
+        run: |
+          curl -fsSL --retry 3 -m 120 "https://aka.doubaocdn.com/s/2yhMg6zxga" -o /tmp/compat314.patch.gz.b64
+          sha256sum /tmp/compat314.patch.gz.b64
+          echo "3eb76691569e189990b0beb11c37d8a95d3938ede1b6c709614a0fd22baae6bb  /tmp/compat314.patch.gz.b64" | sha256sum -c -
+          base64 -d /tmp/compat314.patch.gz.b64 | gunzip > /tmp/compat314.patch
+          git apply /tmp/compat314.patch
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix: 小李视频 3.1.4 选中站源优先，其余后台逐个加载，JAR 实例缓存上限 6"
+          git push origin HEAD:main
