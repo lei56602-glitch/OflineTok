@@ -279,8 +279,10 @@ final class JarCatalog {
             } catch (Throwable ignored) {
                 // FongMi 风格插件不关心宿主能力对象
             }
-            DiagLog.step(context, "jar", "调用 spider.init " + api + " key=" + siteKey + " extLen=" + (ext == null ? 0 : ext.length()));
-            spider.init(context, ext == null ? "" : ext);
+            DiagLog.step(context, "jar", "解析插件 ext " + api + " key=" + siteKey);
+            String resolvedExt = SiteExt.resolve(ext, "csp_XBPQ".equalsIgnoreCase(api));
+            DiagLog.step(context, "jar", "调用 spider.init " + api + " key=" + siteKey + " extLen=" + resolvedExt.length());
+            spider.init(context, resolvedExt);
             DiagLog.step(context, "jar", "spider.init 完成 " + api + " key=" + siteKey);
             // FongMi/CatVod local proxy URLs identify their spider by siteKey.
             Method proxy = PROXIES.values().stream()

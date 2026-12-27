@@ -16,6 +16,17 @@ class SourceBrowsePolicyTest {
         assertTrue(SourceBrowsePolicy.stationAvailable(station("ready"),SourceKind.Film))
         assertFalse(SourceBrowsePolicy.stationAvailable(station("empty",items=emptyList()),SourceKind.Film))
     }
+    @Test fun registeredRuntimeStationIsListedBeforeItsCatalogLoads(){
+        val pending=MediaSource("runtime","待加载站点","",SourceKind.Film,emptyList(),state=SourceImportState.Ready,
+            runtimeId="00000000-0000-0000-0000-000000000001",runtimeVersion=2,cms=true)
+        assertTrue(pending.lazyCatalogSource)
+        assertTrue(pending.pendingCatalogLoad)
+        assertTrue(SourceBrowsePolicy.stationAvailable(pending,SourceKind.Film))
+        val failed=pending.copy(notice="XBPQ 规则文件加载失败")
+        assertTrue(failed.lazyCatalogSource)
+        assertFalse(failed.pendingCatalogLoad)
+        assertTrue(SourceBrowsePolicy.stationAvailable(failed,SourceKind.Film))
+    }
     @Test fun defaultAndExplicitStationSelection(){
         val stations=listOf(station("a"),station("b"))
         assertEquals("a",SourceBrowsePolicy.selectedStation(stations,null))

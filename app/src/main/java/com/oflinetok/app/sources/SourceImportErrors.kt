@@ -22,7 +22,7 @@ internal object SourceImportErrors{
             when(code){
                 "401","403"->"服务器拒绝访问，请检查授权参数。"
                 "404"->"服务器返回 HTTP 404，请检查地址或网络请求结果。"
-                null->if(raw.any{it in '\u4e00'..'\u9fff'}&&!raw.contains("://")&&raw.length<=160)raw else"无法识别此播放源，请检查地址、格式或授权参数。"
+                null->if(raw.any{it in '\u4e00'..'\u9fff'})raw.take(300) else"无法识别此播放源，请检查地址、格式或授权参数。"
                 else->"服务器返回 HTTP $code，请检查播放源。"
             }
         }

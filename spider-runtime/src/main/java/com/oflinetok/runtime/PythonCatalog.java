@@ -69,8 +69,10 @@ final class PythonCatalog {
         if (spider == null) throw new IllegalStateException("Python 站源初始化失败");
         spider.siteKey = siteKey;
         if (context == null) throw new IllegalStateException("运行引擎尚未就绪");
+        DiagLog.step(context, "python", "解析 Python ext " + api);
+        String resolvedExt = SiteExt.resolve(ext, false);
         DiagLog.step(context, "python", "调用 Python spider.init " + api);
-        spider.init(context, ext == null ? "" : ext);
+        spider.init(context, resolvedExt);
         DiagLog.step(context, "python", "Python spider.init 完成 " + api);
 
         SPIDERS.put(id, new Entry(spider, host));

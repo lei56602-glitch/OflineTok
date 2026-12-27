@@ -55,6 +55,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -95,6 +96,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     }
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
+    var lazyBusy by remember{mutableStateOf(false)}
     var pythonBusy by remember{mutableStateOf(false)}
     var pythonStatus by remember{mutableStateOf("")}
     var showLog by remember{mutableStateOf(false)}
@@ -216,6 +218,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 eligible.map{target->
                     target.id to runCatching{
                         if(target.runtimeId.isNotBlank()&&target.runtimeVersion==2)SourceRuntimeClient.refresh(context,target)
+                        else if(target.engine==SourceEngine.Playlist&&target.kind==SourceKind.Live&&target.url.isNotBlank())
+                            SourceCatalog.reloadPending(target,accessStore.get(target.id),context)
                         else{
                             val origin=target.origin.ifBlank{target.url}
                             require(SourceCatalog.allowed(origin)){"此站源缺少原始配置，请重新导入"}
@@ -328,6 +332,34 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     val stations=remember(visibleSources,currentKind){visibleSources.filter{SourceBrowsePolicy.stationAvailable(it,currentKind)}}
     val effectiveSource=SourceBrowsePolicy.selectedStation(stations,sourceFilter)
     val activeSources=remember(stations,effectiveSource){stations.filter{effectiveSource==null||it.id==effectiveSource}}
+    val lazyTarget=if(effectiveSource!=null&&activeSources.size==1)activeSources.firstOrNull{it.pendingCatalogLoad}else null
+    LaunchedEffect(effectiveSource,lazyTarget?.id,lazyTarget?.runtimeId,lazyTarget?.url,lazyTarget?.notice,browseEpoch){
+        val target=lazyTarget
+        if(target==null){lazyBusy=false;return@LaunchedEffect}
+        val epoch=browseEpoch
+        lazyBusy=true
+        DiagLog.log(context,"lazy","开始加载站源 name="+target.name+" runtime="+target.runtimeId+" url="+target.url.take(120))
+        val result=withContext(Dispatchers.IO){runCatching{SourceCatalog.reloadPending(target,accessStore.get(target.id),context)}}
+        try{
+            if(epoch==browseEpoch){
+                result.onSuccess{loaded->
+                    DiagLog.log(context,"lazy","站源加载成功 name="+target.name+" items="+loaded.items.size+" categories="+loaded.categories.size)
+                    val next=sources.map{old->if(old.id==target.id)loaded.copy(id=old.id,name=old.name,origin=old.origin.ifBlank{loaded.origin},stationKey=old.stationKey.ifBlank{loaded.stationKey},engine=if(loaded.engine==SourceEngine.Unknown)old.engine else loaded.engine)else old}
+                    sources=next
+                    remoteRows=remoteRows-target.id
+                    if(group.isNotBlank()&&group !in loaded.categories.keys&&loaded.items.none{it.category==group})group=""
+                    withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}
+                }.onFailure{error->
+                    DiagLog.logError(context,"lazy","站源加载失败 name="+target.name+" runtime="+target.runtimeId,error)
+                    val reason=SourceImportErrors.message(error)
+                    val next=sources.map{old->if(old.id==target.id)old.copy(notice=reason)else old}
+                    sources=next
+                    withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}
+                    message="“${target.name.take(24)}”加载失败：$reason\n可以在上方“当前站源”切换其他站源，或在“管理播放源”里重试。"
+                }
+            }
+        }finally{if(epoch==browseEpoch)lazyBusy=false}
+    }
     val unavailableCount=remember(visibleSources,project){visibleSources.count{s->s.state!=SourceImportState.Ready&&project.kinds.any{SourceProject.hasKind(s,it)}}}
     fun switchProject(next:SourceProject){
         if(project==next)return
@@ -542,7 +574,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 items(groups.filter{it!="待适配"&&it!="接口不可用"}){g->SourceCategoryTab(g,group==g){group=g}}
             }
         }
-        if(busy||pageBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
+        if(busy||pageBusy||lazyBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
         if(!loaded){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
         }else if(stations.isEmpty()){
@@ -558,7 +590,19 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 OutlinedButton(onClick={if(!openFongMiTv(context))message=NO_FONGMI_TV},colors=ButtonDefaults.outlinedButtonColors(contentColor=MediaAccent)){Icon(Icons.Filled.LiveTv,null,modifier=Modifier.size(18.dp));Spacer(Modifier.width(6.dp));Text("用影视TV打开全部播放源")}
             }
         }else if(shown.isEmpty()&&!hasNext){
-            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){Text(if(pageBusy||busy)"正在加载"else"当前站源没有匹配内容",color=MediaMuted)}
+            val selectedStation=stations.firstOrNull{it.id==effectiveSource}
+            val failedNotice=selectedStation?.let{s->s.notice.takeIf{it.isNotBlank()&&s.items.isEmpty()&&s.categories.isEmpty()}}.orEmpty()
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Column(horizontalAlignment=Alignment.CenterHorizontally){
+                    Text(if(pageBusy||busy||lazyBusy)"正在加载"else if(failedNotice.isNotBlank())"加载失败：$failedNotice"else"当前站源没有匹配内容",color=MediaMuted,textAlign=TextAlign.Center,modifier=Modifier.padding(horizontal=24.dp))
+                    if(failedNotice.isNotBlank()&&selectedStation!=null)TextButton(enabled=!busy&&!pageBusy&&!lazyBusy,onClick={
+                        val sid=selectedStation.id
+                        val next=sources.map{ if(it.id==sid) it.copy(notice="") else it }
+                        sources=next
+                        scope.launch{withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}}
+                    }){Text("重试")}
+                }
+            }
         }else key(revealHidden,project,currentKind,group,search,effectiveSource){
             val scrollKey="grid:"+revealHidden+":"+currentKind.name+":"+effectiveSource.orEmpty()
             val state=rememberLazyGridState(initialFirstVisibleItemIndex=prefs.getInt(scrollKey,0).coerceIn(0,shown.lastIndex.coerceAtLeast(0)))
@@ -769,7 +813,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                             }
                         }
                     }){Text(when{nodeBusy->"正在下载Node.js引擎…";NodeModuleInstaller.isInstalled(context)->"Node.js引擎已安装";else->"安装Node.js引擎"})}
-                    TextButton(enabled=!busy&&visibleSources.any{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()},onClick={connectRuntime(visibleSources.filter{it.state!=SourceImportState.Ready||it.runtimeId.isNotBlank()})}){Text("重新识别")}
+                    TextButton(enabled=!busy&&visibleSources.any{it.state!=SourceImportState.Ready},onClick={connectRuntime(visibleSources.filter{it.state!=SourceImportState.Ready})}){Text("重新识别")}
                 }
             }
             if(revealHidden)Text("新导入的源默认公开；兼容映射只连接当前影院已有站源。",color=MediaMuted,modifier=Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall)
@@ -779,12 +823,12 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     val hidden=s.id in hiddenIds
                     var actions by remember(s.id){mutableStateOf(false)}
                     ListItem(headlineContent={Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when(s.state){SourceImportState.Unsupported->if(s.engine.needsProvider)"待连接 · "+s.engine.label else "待适配";SourceImportState.Failed->"接口不可用";SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.state!=SourceImportState.Ready&&s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
+                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when{s.pendingCatalogLoad->"首次打开时加载";s.state==SourceImportState.Unsupported->if(s.engine.needsProvider)"待连接 · "+s.engine.label else "待适配";s.state==SourceImportState.Failed->"接口不可用";s.state==SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=3,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
                         leadingContent={Icon(if(hidden)Icons.Filled.Lock else Icons.Filled.Dns,null,tint=MediaAccent)},
                         trailingContent={Box{
                             IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}
                             DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
-                                if(s.state!=SourceImportState.Ready||s.runtimeId.isNotBlank())DropdownMenuItem(text={Text(if(s.runtimeId.isBlank())"重新识别此站源" else "刷新内置引擎目录")},leadingIcon={Icon(Icons.Filled.Link,null)},onClick={actions=false;connectRuntime(listOf(s))})
+                                if(s.state!=SourceImportState.Ready||s.lazyCatalogSource)DropdownMenuItem(text={Text(if(s.pendingCatalogLoad)"立即加载此站源"else if(s.runtimeId.isBlank())"重新识别此站源"else "刷新内置引擎目录")},leadingIcon={Icon(Icons.Filled.Link,null)},onClick={actions=false;connectRuntime(listOf(s))})
                                 if(s.state!=SourceImportState.Ready)DropdownMenuItem(text={Text("连接可信兼容引擎")},leadingIcon={Icon(Icons.Filled.Link,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,"",s.kind,connectEngine=true)})
                                 if(s.url.isNotBlank())DropdownMenuItem(text={Text("更新播放源")},leadingIcon={Icon(Icons.Filled.Refresh,null)},onClick={actions=false;manage=false;submit(SourceDraft(s,s.name,s.url,s.kind))})
                                 DropdownMenuItem(text={Text("编辑播放源")},leadingIcon={Icon(Icons.Filled.Edit,null)},onClick={actions=false;manage=false;draft=SourceDraft(s,s.name,s.url,s.kind)})

@@ -34,7 +34,8 @@ final class QuickJsCatalog {
         ScriptSpider cached = SPIDERS.get(id);
         if (cached != null) return cached;
         String approved = QuickJsScriptPolicy.url(url);
-        ScriptSpider created = new ScriptSpider(approved, ext, siteKey);
+        String resolvedExt = SiteExt.resolve(ext, false);
+        ScriptSpider created = new ScriptSpider(approved, resolvedExt, siteKey);
         if (SPIDERS.size() >= MAX_LOADED) {
             Map.Entry<String, ScriptSpider> oldest = SPIDERS.entrySet().iterator().next();
             SPIDERS.remove(oldest.getKey());

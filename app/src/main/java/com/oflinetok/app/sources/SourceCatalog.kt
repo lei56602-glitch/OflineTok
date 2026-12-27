@@ -297,20 +297,18 @@ internal object SourceCatalog{
             val title=live.optString("name").ifBlank{"直播 ${i+1}"}
             val address=resolve(base,live.optString("url"))
             val sid=id+":live:"+i
-            runCatching{
-                require(playable(address)){"没有有效的直播列表地址"}
-                val imported=if(!allowed(address)||direct(address))directSource(title,address,SourceKind.Live,sid)
-                    else {val response=fetch(address,access=access);if(response.type.startsWith("video/"))directSource(title,response.url,SourceKind.Live,sid)
-                        else parse(title,address,response.text,SourceKind.Live,sid,response.url)}
-                val guide=first(live,"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg").ifBlank{
-                    first(requireNotNull(root),"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg")
-                }
-                val logo=first(live,"logo","logoUrl","logo_url","tvg-logo").ifBlank{
-                    first(requireNotNull(root),"logo","logoUrl","logo_url","tvg-logo")
-                }
-                val withGuide=imported.copy(epg=imported.epg.ifBlank{SourceArtwork.resolve(base,guide)})
-                applyLogoTemplate(withGuide,base,logo)
-            }.onSuccess{result.add(it.copy(origin=url,engine=SourceEngine.Playlist,parsers=parserConfig.parses,parseFlags=parserConfig.flags))}.onFailure{result.add(pending(title,sid,SourceKind.Live,"直播列表无法读取，可更新重试。",SourceImportState.Failed,address,url).copy(engine=SourceEngine.Playlist,parsers=parserConfig.parses,parseFlags=parserConfig.flags))}
+            if(!playable(address)){
+                result.add(pending(title,sid,SourceKind.Live,"直播列表无法读取，可更新重试。",SourceImportState.Failed,address,url).copy(engine=SourceEngine.Playlist,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
+                continue
+            }
+            val guide=first(live,"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg").ifBlank{
+                first(requireNotNull(root),"epg","epgUrl","epg_url","xmltv","x-tvg-url","url-tvg")
+            }
+            // Like FongMi, importing a configuration only keeps the live list address.
+            // The playlist is fetched when the live project is selected; a slow/dead M3U
+            // server can no longer make "确认导入" hang for minutes.
+            result.add(MediaSource(sid,title,address,SourceKind.Live,emptyList(),epg=SourceArtwork.resolve(base,guide),
+                state=SourceImportState.Ready,origin=url,engine=SourceEngine.Playlist,parsers=parserConfig.parses,parseFlags=parserConfig.flags))
         }
         require(result.isNotEmpty()){"配置没有有效的站点或直播列表"}
         return result
@@ -955,6 +953,25 @@ internal object SourceCatalog{
         val detail=parse(source.name,source.url,cmsJson(response.text).toString(),item.kind,source.id,response.url).items.first()
         require(detail.episodes.isNotEmpty()){"接口未返回直接可播放的剧集"}
         return detail.copy(id=item.id,remoteId=item.remoteId,cover=detail.cover.ifBlank{item.cover},metadata=detail.metadata.merge(item.metadata))
+    }
+    /** Loads a lazily registered plugin site or live playlist when the user first opens it. */
+    fun reloadPending(source:MediaSource,access:SourceAccess,context:Context):MediaSource{
+        if(source.runtimeId.isNotBlank()&&source.runtimeVersion==2)return SourceRuntimeClient.refresh(context,source)
+        if(source.kind==SourceKind.Live&&source.engine==SourceEngine.Playlist&&source.url.isNotBlank()){
+            val address=source.url
+            require(playable(address)){"直播列表地址无效"}
+            val imported=if(!allowed(address)||direct(address))directSource(source.name,address,SourceKind.Live,source.id)
+                else{
+                    val response=fetch(address,access=access)
+                    if(response.type.startsWith("video/"))directSource(source.name,response.url,SourceKind.Live,source.id)
+                    else parse(source.name,address,response.text,SourceKind.Live,source.id,response.url).copy(url=response.url)
+                }
+            require(imported.items.isNotEmpty()){"直播列表没有可用频道"}
+            return imported.copy(id=source.id,name=source.name,origin=source.origin,stationKey=source.stationKey,
+                engine=SourceEngine.Playlist,epg=imported.epg.ifBlank{source.epg},parsers=source.parsers,parseFlags=source.parseFlags,
+                state=SourceImportState.Ready,notice="")
+        }
+        error("此站源不需要加载目录")
     }
     fun save(context:Context,sources:List<MediaSource>){
         val array=JSONArray()

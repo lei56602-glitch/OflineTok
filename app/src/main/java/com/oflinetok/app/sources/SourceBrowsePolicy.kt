@@ -14,6 +14,11 @@ internal data class SourceMetadata(val year:String="",val area:String="",val gen
         }
     }
 }
+/** A site registered by import but not yet opened: its plugin/catalog loads on demand. */
+internal val MediaSource.lazyCatalogSource:Boolean
+    get()=state==SourceImportState.Ready&&items.isEmpty()&&categories.isEmpty()&&
+        ((runtimeId.isNotBlank()&&runtimeVersion==2)||(engine==SourceEngine.Playlist&&kind==SourceKind.Live&&url.isNotBlank()))
+internal val MediaSource.pendingCatalogLoad:Boolean get()=lazyCatalogSource&&notice.isBlank()
 internal object SourceBrowsePolicy{
     const val ALL_STATIONS="__all_stations__"
     fun itemAvailable(item:SourceMedia):Boolean=when(item.kind){
@@ -21,7 +26,7 @@ internal object SourceBrowsePolicy{
         SourceKind.Web->item.externalUrl.isNotBlank()
         else->item.episodes.any{it.lines.isNotEmpty()}||item.remoteId.isNotBlank()||(item.externalUrl.isNotBlank()&&SourceCatalog.allowed(item.externalUrl))
     }
-    fun stationAvailable(source:MediaSource,kind:SourceKind)=source.state==SourceImportState.Ready&&kind!=SourceKind.Plugin&&SourceProject.hasKind(source,kind)&&(source.items.any{it.kind==kind&&itemAvailable(it)}||source.cms&&source.categories.isNotEmpty())
+    fun stationAvailable(source:MediaSource,kind:SourceKind)=source.state==SourceImportState.Ready&&kind!=SourceKind.Plugin&&SourceProject.hasKind(source,kind)&&(source.items.any{it.kind==kind&&itemAvailable(it)}||source.cms&&source.categories.isNotEmpty()||source.lazyCatalogSource)
     fun selectedStation(stations:List<MediaSource>,requested:String?):String?=if(requested==ALL_STATIONS)null else requested?.takeIf{id->stations.any{it.id==id}}?:stations.firstOrNull()?.id
     fun sameTitle(a:SourceMedia,b:SourceMedia):Boolean{
         fun normalize(s:String)=s.trim().lowercase(Locale.ROOT).replace(Regex("[\\p{P}\\s]+"),"")

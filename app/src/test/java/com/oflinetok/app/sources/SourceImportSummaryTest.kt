@@ -30,6 +30,14 @@ class SourceImportSummaryTest{
         assertTrue(message.contains("另有 2 个接口不可用"))
     }
 
+    @Test fun lazyRegisteredSitesSayCatalogLoadsWhenOpened(){
+        val pending=MediaSource("runtime","待加载站点","",SourceKind.Film,emptyList(),state=SourceImportState.Ready,
+            runtimeId="00000000-0000-0000-0000-000000000001",runtimeVersion=2,cms=true)
+        val message=sourceImportMessage(listOf(pending))
+        assertTrue(message.contains("自动加载"))
+        assertFalse(message.contains("失败原因"))
+    }
+
     @Test fun allReadyKeepsOriginalHint(){
         val message=sourceImportMessage(listOf(source("a","正常站点",SourceImportState.Ready)))
         assertTrue(message.contains("其中 1 个可用目录"))

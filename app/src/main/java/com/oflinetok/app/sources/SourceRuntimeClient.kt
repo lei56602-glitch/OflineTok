@@ -5,17 +5,33 @@ import android.net.Uri
 import android.os.Bundle
 import java.nio.charset.Charset
 import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** Private same-app data protocol; executable plugins run only in the :catalog process. */
 internal object SourceRuntimeClient {
     private val uri=Uri.parse("content://com.oflinetok.app.engine.catalog")
+    // ContentResolver.call is blocking and has no timeout. Run it on a daemon worker so a
+    // wedged plugin or a dead engine process can never freeze the import screen forever.
+    private val rpcExecutor=Executors.newCachedThreadPool{r->Thread(r,"oflinetok-rpc").apply{isDaemon=true}}
     private fun invoke(context:Context,method:String,extras:Bundle):Pair<String,JSONObject>{
-        val answer=try{context.contentResolver.call(uri,method,null,extras)}
-        catch(e:SecurityException){error("内置引擎访问被拒绝")}
-        catch(e:IllegalArgumentException){error("内置引擎暂不可用")}
-        ?:error("内置引擎暂未启动")
+        val future=rpcExecutor.submit(Callable{context.contentResolver.call(uri,method,null,extras)})
+        val answer=try{future.get(35,TimeUnit.SECONDS)}
+        catch(e:TimeoutException){future.cancel(true);error("内置引擎响应超时（35 秒）")}
+        catch(e:InterruptedException){future.cancel(true);Thread.currentThread().interrupt();error("内置引擎请求已取消")}
+        catch(e:ExecutionException){
+            val cause=e.cause
+            when(cause){
+                is SecurityException->error("内置引擎访问被拒绝")
+                is IllegalArgumentException->error("内置引擎暂不可用")
+                else->error("内置引擎调用失败："+(cause?.message?.take(120)?.ifBlank{"插件进程可能异常退出"}?:"插件进程可能异常退出"))
+            }
+        }?:error("内置引擎暂未启动")
         answer.getString("error")?.let{error(it)}
         val id=answer.getString("id")?:error("引擎未返回站源标识")
         val raw=answer.getString("json")?:error("引擎没有返回目录数据")
@@ -24,55 +40,46 @@ internal object SourceRuntimeClient {
     }
     fun register(context:Context,old:MediaSource,endpoint:String,extend:String):MediaSource{
         val api=SourceAddress.request(endpoint)?.takeIf{it.startsWith("https://")}?:error("Type 4 数据接口需要 HTTPS")
-        val (id,json)=invoke(context,"register",Bundle().apply{
+        require(extend.length<=16000){"Type 4 站源参数过大"}
+        val (id,_)=invoke(context,"registerOnly",Bundle().apply{
             putString("origin",old.origin.ifBlank{api});putString("key",old.stationKey);putString("name",old.name.take(256))
             putString("endpoint",api);putString("extend",extend)
         })
-        val result=SourceRuntimeCodec.catalog(old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Runtime,url="",cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
-        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
-        return result
+        return old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Runtime,url="",cms=true,state=SourceImportState.Ready,notice="")
     }
     /** Simple native QuickJS station; full FongMi module APIs are not silently emulated. */
     fun registerJs(context:Context,old:MediaSource,api:String,extend:String):MediaSource{
         val script=SourceAddress.parse(api)?.toString()
             ?.takeIf{it.startsWith("https://",true)&&SourceFormat.byName(it)==SourceFormat.Type.JS}
             ?:error("JavaScript 站源需要 HTTPS 的 .js/.mjs 文件")
-        val resolvedExtend=downloadExt(extend)
-        require(resolvedExtend.length<=16000){"JS 站源初始化参数过大"}
-        val (id,json)=invoke(context,"register",Bundle().apply{
+        require(extend.length<=16000){"JS 站源初始化参数过大"}
+        val (id,_)=invoke(context,"registerOnly",Bundle().apply{
             putString("kind","js")
             putString("origin",old.origin.ifBlank{script})
             putString("key",old.stationKey)
             putString("name",old.name.take(256))
             putString("api",script)
-            putString("extend",resolvedExtend)
+            putString("extend",extend)
         })
-        val result=SourceRuntimeCodec.catalog(
-            old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.JavaScript,url=script,
-                cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
-        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"QuickJS 没有返回影视目录"}
-        return result
+        return old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.JavaScript,url=script,
+            cms=true,state=SourceImportState.Ready,notice="")
     }
     /** FongMi Python 运行时站源（./py/xxx.py）：解释器在外部 Python 模块 APK 里，宿主只转发调用。 */
     fun registerPy(context:Context,old:MediaSource,api:String,extend:String):MediaSource{
         val script=SourceAddress.parse(api)?.toString()
             ?.takeIf{it.startsWith("https://",true)&&it.substringBefore('?').endsWith(".py",true)}
             ?:error("Python 站源需要 HTTPS 的 .py 文件")
-        val resolvedExtend=downloadExt(extend)
-        require(resolvedExtend.length<=16000){"Python 站源初始化参数过大"}
-        val (id,json)=invoke(context,"register",Bundle().apply{
+        require(extend.length<=16000){"Python 站源初始化参数过大"}
+        val (id,_)=invoke(context,"registerOnly",Bundle().apply{
             putString("kind","py")
             putString("origin",old.origin.ifBlank{script})
             putString("key",old.stationKey)
             putString("name",old.name.take(256))
             putString("api",script)
-            putString("extend",resolvedExtend)
+            putString("extend",extend)
         })
-        val result=SourceRuntimeCodec.catalog(
-            old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Python,url=script,
-                cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
-        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"Python 站源没有返回影视目录"}
-        return result
+        return old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Python,url=script,
+            cms=true,state=SourceImportState.Ready,notice="")
     }
     /**
      * FongMi Node.js 运行时站源（api 以 node: 开头）。脚本由外部 Node.js 模块执行，
@@ -82,18 +89,15 @@ internal object SourceRuntimeClient {
         val value=api.trim()
         require(value.startsWith("node:",true)&&value.length in 6..8192&&value.none{it.isWhitespace()||it.code<32}){"Node.js 站源地址无效"}
         val script=SourceAddress.parse(value.substring(5))?.toString().orEmpty()
-        val (id,json)=invoke(context,"register",Bundle().apply{
+        val (id,_)=invoke(context,"registerOnly",Bundle().apply{
             putString("kind","node")
             putString("origin",old.origin.ifBlank{script.ifBlank{value}})
             putString("key",old.stationKey)
             putString("name",old.name.take(256))
             putString("api",value)
         })
-        val result=SourceRuntimeCodec.catalog(
-            old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Node,url=script,
-                cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
-        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"Node.js 站源没有返回影视目录"}
-        return result
+        return old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Node,url=script,
+            cms=true,state=SourceImportState.Ready,notice="")
     }
     /** Registers a TVBox spider JAR site (type 3 / csp_*): "url;md5;hash". */
     fun registerJar(context:Context,old:MediaSource,jar:String,api:String,extend:String):MediaSource{
@@ -110,74 +114,14 @@ internal object SourceRuntimeClient {
             else->error("插件 MD5 必须是 32 位校验码或 HTTPS 校验地址")
         }
         val spec=if(md5.isEmpty())url else "$url;md5;$md5"
-        // FongMi Site.fetchExt(): an http(s) ext is downloaded first and the body is passed to spider.init.
-        val resolvedExtend=downloadExt(extend,api.equals("csp_XBPQ",true))
-        val (id,json)=invoke(context,"register",Bundle().apply{
+        require(extend.length<=65536){"插件站源初始化参数过大"}
+        // Store the raw ext now; FongMi Site.fetchExt() downloads rule URLs only when the
+        // site is first opened, so importing dozens of sites never waits on their servers.
+        val (id,_)=invoke(context,"registerOnly",Bundle().apply{
             putString("kind","jar");putString("origin",old.origin.ifBlank{"config"});putString("key",old.stationKey);putString("name",old.name.take(256))
-            putString("jar",spec);putString("api",api);putString("extend",resolvedExtend)
+            putString("jar",spec);putString("api",api);putString("extend",extend)
         })
-        val result=SourceRuntimeCodec.catalog(old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Csp,url="",cms=true,state=SourceImportState.Ready,notice=""),json,1,"")
-        require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
-        return result
-    }
-    private class RuleHttpException(val status:Int,val address:String):
-        Exception("规则文件服务器返回 HTTP $status（${address.take(120)}）")
-    private fun fetchRule(initial:String,userAgent:String):String{
-        var next=SourceAddress.request(initial)?:error("规则文件 URL 无效")
-        var redirects=0
-        while(true){
-            val conn=java.net.URL(next).openConnection() as java.net.HttpURLConnection
-            conn.connectTimeout=8000
-            conn.readTimeout=15000
-            conn.instanceFollowRedirects=false
-            conn.setRequestProperty("User-Agent",userAgent)
-            conn.setRequestProperty("Accept","application/json,text/plain,*/*")
-            try{
-                val status=conn.responseCode
-                if(status in setOf(301,302,303,307,308)){
-                    if(++redirects>4)error("规则文件跳转过多")
-                    next=SourceAddress.redirect(next,conn.getHeaderField("Location").orEmpty())
-                        ?:error("规则文件跳转不安全")
-                    continue
-                }
-                if(status !in 200..299)throw RuleHttpException(status,next)
-                val body=String(SourcePayload.readBytes(conn.inputStream,64000),Charsets.UTF_8).trim()
-                require(body.isNotBlank()){"规则文件为空"}
-                return body
-            }finally{conn.disconnect()}
-        }
-    }
-    /**
-     * FongMi Site.fetchExt(): fetch a remote rule before spider.init(). XBPQ
-     * requires rule JSON, so an HTTP failure must not masquerade as valid JSON.
-     * Redirects are bounded and HTTPS cannot be downgraded. Some rule hosts
-     * reject unknown User-Agents with 404; retry once with FongMi's OkHttp UA.
-     */
-    private fun downloadExt(extend:String,requireJson:Boolean=false):String{
-        val raw=extend.trim()
-        if(!raw.startsWith("http://",true)&&!raw.startsWith("https://",true))return extend
-        return try{
-            val agents=listOf("XiaoLiVideo/3.0 (TVBox-compatible)","okhttp/4.12.0")
-            var failure:Exception?=null
-            for((index,agent) in agents.withIndex()){
-                try{
-                    val body=fetchRule(raw,agent)
-                    if(requireJson&&JSONObject(body).length()<=0)throw org.json.JSONException("empty")
-                    return body
-                }catch(e:RuleHttpException){
-                    failure=e
-                    if(e.status!=403&&e.status!=404)throw e
-                }catch(e:org.json.JSONException){
-                    failure=IllegalArgumentException("XBPQ 规则文件不是有效 JSON")
-                    if(index==agents.lastIndex)throw failure
-                }
-            }
-            throw failure?:error("规则文件加载失败")
-        }catch(e:Exception){
-            if(requireJson)throw IllegalArgumentException("XBPQ 规则文件加载失败："+
-                (e.message?.take(120)?:"无法读取"),e)
-            extend
-        }
+        return old.copy(runtimeId=id,runtimeVersion=2,engine=SourceEngine.Csp,url="",cms=true,state=SourceImportState.Ready,notice="")
     }
     fun refresh(context:Context,source:MediaSource):MediaSource{
         require(source.runtimeVersion==2&&source.runtimeId.isNotBlank()){"请重新识别该源的原始配置"}

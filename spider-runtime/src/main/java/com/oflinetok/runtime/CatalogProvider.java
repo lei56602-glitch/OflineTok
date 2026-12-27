@@ -61,11 +61,11 @@ public final class CatalogProvider extends ContentProvider {
         Future<Bundle> task=null;
         try{
             task=executor.submit(()->execute(method,request));
-            Bundle answer=task.get(90,TimeUnit.SECONDS);
+            Bundle answer=task.get(30,TimeUnit.SECONDS);
             if(answer!=null&&answer.getString("error")!=null)DiagLog.log(getContext(),"rpc","失败 "+method+" "+answer.getString("error"));
             else DiagLog.log(getContext(),"rpc","完成 "+method+" "+brief(input));
             return answer;
-        }catch(TimeoutException e){if(task!=null)task.cancel(true);DiagLog.logError(getContext(),"rpc","超时 "+method+" "+brief(input),e);return failure("引擎请求超时");}
+        }catch(TimeoutException e){if(task!=null)task.cancel(true);DiagLog.logError(getContext(),"rpc","超时 "+method+" "+brief(input),e);return failure("引擎请求超时（30 秒）");}
         catch(InterruptedException e){if(task!=null)task.cancel(true);Thread.currentThread().interrupt();DiagLog.logError(getContext(),"rpc","取消 "+method, e);return failure("请求取消");}
         catch(RejectedExecutionException e){DiagLog.logError(getContext(),"rpc","繁忙 "+method+" "+brief(input),e);return failure("运行引擎繁忙");}
         catch(ExecutionException e){
@@ -78,8 +78,10 @@ public final class CatalogProvider extends ContentProvider {
         }
     }
     private static boolean hasHeaders(JSONObject row,String key){String value=row.optString(key,"").trim();return !value.isEmpty()&&!"{}".equals(value)&&!"null".equals(value);}
-    private Bundle execute(String method,Bundle b) throws Exception{
+    private Bundle execute(String originalMethod,Bundle b) throws Exception{
         String id=string(b,"id",64);
+        boolean registerOnly="registerOnly".equals(originalMethod);
+        String method=registerOnly?"register":originalMethod;
         if("register".equals(method)){
             if("jar".equals(b.getString("kind","http"))){
                 id=store.registerJar(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"jar",8192),string(b,"api",128),string(b,"extend",65536));
@@ -92,6 +94,12 @@ public final class CatalogProvider extends ContentProvider {
             }else{
                 id=store.register(string(b,"origin",8192),string(b,"key",256),string(b,"name",256),string(b,"endpoint",8192),string(b,"extend",16000));
             }
+        }
+        if(registerOnly){
+            // FongMi loads a site's plugin only when it is opened. Importing a 40+ site
+            // configuration must not download spiders or call homeContent for every site.
+            DiagLog.log(getContext(),"rpc","仅登记 "+brief(b));
+            return json(id,new JSONObject());
         }
         if("remove".equals(method)){store.remove(id);return new Bundle();}
         if(!java.util.Arrays.asList("register","catalog","detail","play","player").contains(method))return failure("未知方法");
