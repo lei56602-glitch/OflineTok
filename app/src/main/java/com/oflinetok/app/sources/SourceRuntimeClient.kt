@@ -120,44 +120,62 @@ internal object SourceRuntimeClient {
         require(result.items.isNotEmpty()||result.categories.isNotEmpty()){"内置引擎没有返回影视目录"}
         return result
     }
+    private class RuleHttpException(val status:Int,val address:String):
+        Exception("规则文件服务器返回 HTTP $status（${address.take(120)}）")
+    private fun fetchRule(initial:String,userAgent:String):String{
+        var next=SourceAddress.request(initial)?:error("规则文件 URL 无效")
+        var redirects=0
+        while(true){
+            val conn=java.net.URL(next).openConnection() as java.net.HttpURLConnection
+            conn.connectTimeout=8000
+            conn.readTimeout=15000
+            conn.instanceFollowRedirects=false
+            conn.setRequestProperty("User-Agent",userAgent)
+            conn.setRequestProperty("Accept","application/json,text/plain,*/*")
+            try{
+                val status=conn.responseCode
+                if(status in setOf(301,302,303,307,308)){
+                    if(++redirects>4)error("规则文件跳转过多")
+                    next=SourceAddress.redirect(next,conn.getHeaderField("Location").orEmpty())
+                        ?:error("规则文件跳转不安全")
+                    continue
+                }
+                if(status !in 200..299)throw RuleHttpException(status,next)
+                val body=String(SourcePayload.readBytes(conn.inputStream,64000),Charsets.UTF_8).trim()
+                require(body.isNotBlank()){"规则文件为空"}
+                return body
+            }finally{conn.disconnect()}
+        }
+    }
     /**
      * FongMi Site.fetchExt(): fetch a remote rule before spider.init(). XBPQ
      * requires rule JSON, so an HTTP failure must not masquerade as valid JSON.
-     * Redirects are bounded and HTTPS cannot be downgraded.
+     * Redirects are bounded and HTTPS cannot be downgraded. Some rule hosts
+     * reject unknown User-Agents with 404; retry once with FongMi's OkHttp UA.
      */
     private fun downloadExt(extend:String,requireJson:Boolean=false):String{
         val raw=extend.trim()
         if(!raw.startsWith("http://",true)&&!raw.startsWith("https://",true))return extend
         return try{
-            var next=SourceAddress.request(raw)?:error("规则文件 URL 无效")
-            var redirects=0
-            while(true){
-                val conn=java.net.URL(next).openConnection() as java.net.HttpURLConnection
-                conn.connectTimeout=8000
-                conn.readTimeout=15000
-                conn.instanceFollowRedirects=false
-                conn.setRequestProperty("User-Agent","XiaoLiVideo/3.0 (TVBox-compatible)")
-                conn.setRequestProperty("Accept","application/json,text/plain,*/*")
+            val agents=listOf("XiaoLiVideo/3.0 (TVBox-compatible)","okhttp/4.12.0")
+            var failure:Exception?=null
+            for((index,agent) in agents.withIndex()){
                 try{
-                    val status=conn.responseCode
-                    if(status in setOf(301,302,303,307,308)){
-                        if(++redirects>4)error("规则文件跳转过多")
-                        next=SourceAddress.redirect(next,conn.getHeaderField("Location").orEmpty())
-                            ?:error("规则文件跳转不安全")
-                        continue
-                    }
-                    require(status in 200..299){"规则文件服务器返回 HTTP "+status}
-                    val body=String(SourcePayload.readBytes(conn.inputStream,64000),Charsets.UTF_8).trim()
-                    require(body.isNotBlank()){"规则文件为空"}
-                    if(requireJson)require(JSONObject(body).length()>0){"XBPQ 规则文件不是有效 JSON"}
+                    val body=fetchRule(raw,agent)
+                    if(requireJson&&JSONObject(body).length()<=0)throw org.json.JSONException("empty")
                     return body
-                }finally{conn.disconnect()}
+                }catch(e:RuleHttpException){
+                    failure=e
+                    if(e.status!=403&&e.status!=404)throw e
+                }catch(e:org.json.JSONException){
+                    failure=IllegalArgumentException("XBPQ 规则文件不是有效 JSON")
+                    if(index==agents.lastIndex)throw failure
+                }
             }
-            @Suppress("UNREACHABLE_CODE")
-            extend
+            throw failure?:error("规则文件加载失败")
         }catch(e:Exception){
             if(requireJson)throw IllegalArgumentException("XBPQ 规则文件加载失败："+
-                (e.message?.take(75)?:"无法读取"),e)
+                (e.message?.take(120)?:"无法读取"),e)
             extend
         }
     }

@@ -42,7 +42,7 @@ public final class CatalogProvider extends ContentProvider {
         }catch(TimeoutException e){if(task!=null)task.cancel(true);return failure("引擎请求超时");}
         catch(InterruptedException e){if(task!=null)task.cancel(true);Thread.currentThread().interrupt();return failure("请求取消");}
         catch(RejectedExecutionException e){return failure("运行引擎繁忙");}
-        catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof LinkageError||cause instanceof ClassNotFoundException){String name=cause.getMessage();return failure("插件运行失败："+(name==null||name.isEmpty()?"缺少运行类":cause.getClass().getSimpleName()+": "+name).substring(0,Math.min(150,(name==null||name.isEmpty()?"缺少运行类":cause.getClass().getSimpleName()+": "+name).length())));}String m=cause==null?null:cause.getMessage();if(m!=null&&!m.isEmpty())return failure((cause.getClass().getSimpleName()+": "+m.split("\n")[0]).substring(0,Math.min(160,(cause.getClass().getSimpleName()+": "+m.split("\n")[0]).length())));return failure("内置引擎未收到可用目录或播放地址");}
+        catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof LinkageError||cause instanceof ClassNotFoundException){String name=cause.getMessage();return failure("插件运行失败："+(name==null||name.isEmpty()?"缺少运行类":cause.getClass().getSimpleName()+": "+name).substring(0,Math.min(220,(name==null||name.isEmpty()?"缺少运行类":cause.getClass().getSimpleName()+": "+name).length())));}String m=cause==null?null:cause.getMessage();if(m!=null&&!m.isEmpty())return failure((cause.getClass().getSimpleName()+": "+m.split("\n")[0]).substring(0,Math.min(160,(cause.getClass().getSimpleName()+": "+m.split("\n")[0]).length())));return failure("内置引擎未收到可用目录或播放地址");}
     }
     private static boolean hasHeaders(JSONObject row,String key){String value=row.optString(key,"").trim();return !value.isEmpty()&&!"{}".equals(value)&&!"null".equals(value);}
     private Bundle execute(String method,Bundle b) throws Exception{
@@ -62,7 +62,8 @@ public final class CatalogProvider extends ContentProvider {
         }
         if("remove".equals(method)){store.remove(id);return new Bundle();}
         if(!java.util.Arrays.asList("register","catalog","detail","play","player").contains(method))return failure("未知方法");
-        try(Spider spider=store.open(getContext(),id)){
+        Context app=getContext().getApplicationContext();
+        try(Spider spider=store.open(app==null?getContext():app,id)){
             JSONObject result;
             switch(method){
                 case "register": result=RuntimeProtocol.catalog(spider,1,"","");break;

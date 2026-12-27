@@ -301,21 +301,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 if(first!=null){mode=first;selectedProject=SourceProject.of(first);browseEpoch++}
                 if(mode!=null&&!revealHidden)prefs.edit().putString("kind",mode?.name).apply()
                 group="";sourceFilter=null;search=""
-                if(importedKinds.isNotEmpty()){
-                    val summary=imported.groupBy{it.state}
-                    val ready=summary[SourceImportState.Ready].orEmpty().size
-                    val pending=summary[SourceImportState.Unsupported].orEmpty().size
-                    val failed=summary[SourceImportState.Failed].orEmpty().size
-                    message=buildString{
-                        append("已保存 ${imported.size} 个播放源，其中 ${ready} 个可用目录")
-                        if(pending>0)append("，${pending} 个待适配")
-                        if(failed>0)append("，${failed} 个接口不可用")
-                        val sample=imported.firstOrNull{it.state==SourceImportState.Failed&&it.notice.isNotBlank()}
-                        if(ready==0&&failed>0&&sample!=null)append("。\n“"+sample.name.take(18)+"”的失败原因："+sample.notice.take(140))
-                        else if(ready==0&&pending>0)append("。\n这些站点依赖 Python/Node.js/JS 等插件运行时，当前内置引擎还不能运行。")
-                        else append("。\n已按类型分流；实际媒体播放以接口返回为准。")
-                    }
-                }
+                if(importedKinds.isNotEmpty()) message=sourceImportMessage(imported)
             }.onFailure{
                 if(d.original==null||SourceVisibility.belongs(d.original.id,hiddenIds,revealHidden)){message=SourceImportErrors.message(it);draft=d}
             }

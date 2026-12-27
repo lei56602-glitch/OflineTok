@@ -116,6 +116,10 @@ final class JarCatalog {
     }
 
     static DexClassLoader loader(Context context, String jar) throws Exception {
+        // Hardened spiders (e.g. fan.txt) cast init(Context) to Application; always hand them the app context.
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        context = app;
         String[] spec = parseSpec(jar);
         if (spec == null) throw new IllegalArgumentException("spider 插件地址无效");
         String url = spec[0];
@@ -230,6 +234,9 @@ final class JarCatalog {
 
     /** Returns a cached, initialized spider instance for a registration. */
     static Spider spider(Context context, String id, String jar, String api, String ext, String siteKey) throws Exception {
+        Context app = context.getApplicationContext();
+        if (app == null) app = context;
+        context = app;
         Spider cached = SPIDERS.get(id);
         if (cached != null) return cached;
         synchronized (lock("spider:" + id)) {
