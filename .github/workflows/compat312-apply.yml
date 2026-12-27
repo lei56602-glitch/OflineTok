@@ -1,0 +1,30 @@
+name: Compat312 Apply
+on:
+  push:
+    paths:
+      - ".github/workflows/compat312-apply.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download and apply 3.1.2 patch
+        run: |
+          curl -fsSL --retry 3 -m 120 "https://aka.doubaocdn.com/s/matmbKz04O" -o /tmp/compat312.patch.gz.b64
+          sha256sum /tmp/compat312.patch.gz.b64
+          echo "e322492bad92f01fc7445667eeb129d482e2937161690942ce4456cdcf22f4fe  /tmp/compat312.patch.gz.b64" | sha256sum -c -
+          base64 -d /tmp/compat312.patch.gz.b64 | gunzip > /tmp/compat312.patch
+          git apply /tmp/compat312.patch
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix: 小李视频 3.1.2 报错日志、保留OkHttp类修复短剧XBPQ、Python模块校验与重装"
+          git push origin HEAD:main
