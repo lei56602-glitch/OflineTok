@@ -710,11 +710,18 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         }
         if(showError&&probeError!=null)AlertDialog(onDismissRequest={showError=false},title={Text("无法识别播放源")},text={Text(probeError.orEmpty())},confirmButton={TextButton(onClick={showError=false}){Text("重新输入")}})
     }
+    var showExitHistory by remember { mutableStateOf(false) }
+    if (showExitHistory) {
+        SourceExitHistoryDialog(onClose = { showExitHistory = false })
+    }
     if(manage){
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
         ModalBottomSheet(onDismissRequest={manage=false},sheetState=sheet,containerColor=MediaSurface){
             Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
                 Text("管理播放源",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f),color=Color.White)
+                TextButton(onClick = { manage = false; showExitHistory = true }) {
+                    Text("闪退记录", color = MediaAccent)
+                }
                 Text(if(revealHidden)"私人影院"else"公开影院",color=MediaMuted)
             }
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
