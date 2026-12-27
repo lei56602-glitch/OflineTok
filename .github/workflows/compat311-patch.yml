@@ -1,0 +1,28 @@
+name: Compat311 Patch
+on:
+  push:
+    paths:
+      - "tools/compat311.patch.gz.b64"
+      - ".github/workflows/compat311-patch.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  patch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply 3.1.1 16KB compat and diagnostics patch
+        run: |
+          base64 -d tools/compat311.patch.gz.b64 | gunzip > /tmp/compat311.patch
+          git apply /tmp/compat311.patch
+          git add -A
+          if git diff --cached --quiet; then echo "no change"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "fix: 小李视频 3.1.1 开启16KB页兼容加载饭太硬加固库并显示失败原因"
+          git push origin HEAD:main
