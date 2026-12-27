@@ -97,6 +97,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var lazyBusy by remember{mutableStateOf(false)}
+    var backgroundLoadingId by remember{mutableStateOf<String?>(null)}
     var pythonBusy by remember{mutableStateOf(false)}
     var pythonStatus by remember{mutableStateOf("")}
     var showLog by remember{mutableStateOf(false)}
@@ -332,7 +333,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     val stations=remember(visibleSources,currentKind){visibleSources.filter{SourceBrowsePolicy.stationAvailable(it,currentKind)}}
     val effectiveSource=SourceBrowsePolicy.selectedStation(stations,sourceFilter)
     val activeSources=remember(stations,effectiveSource){stations.filter{effectiveSource==null||it.id==effectiveSource}}
-    val lazyTarget=if(effectiveSource!=null&&activeSources.size==1)activeSources.firstOrNull{it.pendingCatalogLoad}else null
+    val lazyTarget=if(effectiveSource!=null&&activeSources.size==1)activeSources.firstOrNull{it.pendingCatalogLoad&&it.id!=backgroundLoadingId}else null
     LaunchedEffect(effectiveSource,lazyTarget?.id,lazyTarget?.runtimeId,lazyTarget?.url,lazyTarget?.notice,browseEpoch){
         val target=lazyTarget
         if(target==null){lazyBusy=false;return@LaunchedEffect}
@@ -359,6 +360,38 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 }
             }
         }finally{if(epoch==browseEpoch)lazyBusy=false}
+    }
+    val currentEffectiveId by rememberUpdatedState(effectiveSource)
+    // Load the selected station first (above), then preload the remaining configured sites
+    // strictly one at a time with a pause. Never run a whole configuration in parallel.
+    LaunchedEffect(loaded){
+        if(!loaded)return@LaunchedEffect
+        while(true){
+            delay(1500)
+            if(busy||lazyBusy||pageBusy||backgroundLoadingId!=null)continue
+            val target=sources.firstOrNull{s->s.id !in hiddenIds&&s.kind!=SourceKind.Plugin&&s.pendingCatalogLoad&&s.id!=currentEffectiveId}?:continue
+            backgroundLoadingId=target.id
+            DiagLog.log(context,"prefetch","后台开始加载 name="+target.name+" runtime="+target.runtimeId+" url="+target.url.take(120))
+            val result=withContext(Dispatchers.IO){runCatching{SourceCatalog.reloadPending(target,accessStore.get(target.id),context)}}
+            try{
+                val current=sources.firstOrNull{it.id==target.id}
+                if(current!=null&&current.pendingCatalogLoad){
+                    result.onSuccess{loadedSource->
+                        DiagLog.log(context,"prefetch","后台加载成功 name="+target.name+" items="+loadedSource.items.size+" categories="+loadedSource.categories.size)
+                        val next=sources.map{old->if(old.id==target.id)loadedSource.copy(id=old.id,name=old.name,origin=old.origin.ifBlank{loadedSource.origin},stationKey=old.stationKey.ifBlank{loadedSource.stationKey},engine=if(loadedSource.engine==SourceEngine.Unknown)old.engine else loadedSource.engine)else old}
+                        sources=next
+                        remoteRows=remoteRows-target.id
+                        withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}
+                    }.onFailure{error->
+                        DiagLog.logError(context,"prefetch","后台加载失败 name="+target.name+" runtime="+target.runtimeId,error)
+                        val reason=SourceImportErrors.message(error)
+                        val next=sources.map{old->if(old.id==target.id)old.copy(notice=reason)else old}
+                        sources=next
+                        withContext(Dispatchers.IO){runCatching{SourceCatalog.save(context,next)}}
+                    }
+                }
+            }finally{if(backgroundLoadingId==target.id)backgroundLoadingId=null}
+        }
     }
     val unavailableCount=remember(visibleSources,project){visibleSources.count{s->s.state!=SourceImportState.Ready&&project.kinds.any{SourceProject.hasKind(s,it)}}}
     fun switchProject(next:SourceProject){
@@ -574,7 +607,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 items(groups.filter{it!="待适配"&&it!="接口不可用"}){g->SourceCategoryTab(g,group==g){group=g}}
             }
         }
-        if(busy||pageBusy||lazyBusy)LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
+        if(busy||pageBusy||lazyBusy||(backgroundLoadingId!=null&&backgroundLoadingId==effectiveSource))LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal=14.dp),color=MediaAccent)
         if(!loaded){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=MediaAccent)}
         }else if(stations.isEmpty()){
@@ -594,7 +627,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             val failedNotice=selectedStation?.let{s->s.notice.takeIf{it.isNotBlank()&&s.items.isEmpty()&&s.categories.isEmpty()}}.orEmpty()
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 Column(horizontalAlignment=Alignment.CenterHorizontally){
-                    Text(if(pageBusy||busy||lazyBusy)"正在加载"else if(failedNotice.isNotBlank())"加载失败：$failedNotice"else"当前站源没有匹配内容",color=MediaMuted,textAlign=TextAlign.Center,modifier=Modifier.padding(horizontal=24.dp))
+                    Text(if(pageBusy||busy||lazyBusy||backgroundLoadingId==effectiveSource)"正在加载"else if(failedNotice.isNotBlank())"加载失败：$failedNotice"else"当前站源没有匹配内容",color=MediaMuted,textAlign=TextAlign.Center,modifier=Modifier.padding(horizontal=24.dp))
                     if(failedNotice.isNotBlank()&&selectedStation!=null)TextButton(enabled=!busy&&!pageBusy&&!lazyBusy,onClick={
                         val sid=selectedStation.id
                         val next=sources.map{ if(it.id==sid) it.copy(notice="") else it }
@@ -823,7 +856,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     val hidden=s.id in hiddenIds
                     var actions by remember(s.id){mutableStateOf(false)}
                     ListItem(headlineContent={Text(s.name,maxLines=1,overflow=TextOverflow.Ellipsis)},
-                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when{s.pendingCatalogLoad->"首次打开时加载";s.state==SourceImportState.Unsupported->if(s.engine.needsProvider)"待连接 · "+s.engine.label else "待适配";s.state==SourceImportState.Failed->"接口不可用";s.state==SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=3,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
+                        supportingContent={Column{Text((if(hidden)"私人 · "else"")+when{s.id==backgroundLoadingId->"后台加载中…";s.pendingCatalogLoad->"首次打开时加载";s.state==SourceImportState.Unsupported->if(s.engine.needsProvider)"待连接 · "+s.engine.label else "待适配";s.state==SourceImportState.Failed->"接口不可用";s.state==SourceImportState.Unverified->"待验证";else->s.items.count{SourceBrowsePolicy.itemAvailable(it)}.toString()+" 项 · "+s.items.map{it.kind.label}.distinct().joinToString("、")},color=if(s.state==SourceImportState.Ready)MediaMuted else Color(0xFFFFCA80));if(s.notice.isNotBlank())Text(s.notice,color=MediaMuted,maxLines=3,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.labelSmall)}},
                         leadingContent={Icon(if(hidden)Icons.Filled.Lock else Icons.Filled.Dns,null,tint=MediaAccent)},
                         trailingContent={Box{
                             IconButton(enabled=!busy,onClick={actions=true}){Icon(Icons.Filled.MoreVert,"播放源操作")}

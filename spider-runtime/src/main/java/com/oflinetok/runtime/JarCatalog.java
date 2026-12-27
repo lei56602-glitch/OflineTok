@@ -14,6 +14,8 @@ import java.io.InputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,6 +38,8 @@ import okhttp3.ResponseBody;
  */
 final class JarCatalog {
     private static final long MAX_BYTES = 64L * 1024 * 1024;
+    /** Background prefetch walks through dozens of sites; keep only a few live spider instances. */
+    private static final int MAX_CACHED_SPIDERS = 6;
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(40, TimeUnit.SECONDS)
@@ -47,7 +51,10 @@ final class JarCatalog {
     private static final ConcurrentHashMap<String, DexClassLoader> LOADERS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Method> PROXIES = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, Object> LOCKS = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Spider> SPIDERS = new ConcurrentHashMap<>();
+    private static final Object SPIDER_CACHE_LOCK = new Object();
+    // Access-order LRU so sequentially preloading 40+ guard sites cannot keep every
+    // spider (and its native state) alive until the engine is killed for low memory.
+    private static final LinkedHashMap<String, Spider> SPIDERS = new LinkedHashMap<>(16, 0.75f, true);
     private static final ConcurrentHashMap<String, FongMiCompatHost> HOSTS = new ConcurrentHashMap<>();
     // Route each /proxy request to the JAR that owns its siteKey, not a random loaded plugin.
     private static final ConcurrentHashMap<String, Method> SITE_PROXIES = new ConcurrentHashMap<>();
@@ -246,10 +253,15 @@ final class JarCatalog {
         Context app = context.getApplicationContext();
         if (app == null) app = context;
         context = app;
-        Spider cached = SPIDERS.get(id);
+        Spider cached;
+        synchronized (SPIDER_CACHE_LOCK) {
+            cached = SPIDERS.get(id);
+        }
         if (cached != null) return cached;
         synchronized (lock("spider:" + id)) {
-            cached = SPIDERS.get(id);
+            synchronized (SPIDER_CACHE_LOCK) {
+                cached = SPIDERS.get(id);
+            }
             if (cached != null) return cached;
             if (!isSupportedApi(api)) throw new IllegalArgumentException("不支持的插件接口");
             DexClassLoader loader = loader(context, jar);
@@ -295,14 +307,27 @@ final class JarCatalog {
                 });
             }
             REGISTRATION_SITES.put(id, siteKey);
-            SPIDERS.put(id, spider);
+            String evictedId = null;
+            Spider evictedSpider = null;
+            synchronized (SPIDER_CACHE_LOCK) {
+                SPIDERS.put(id, spider);
+                if (SPIDERS.size() > MAX_CACHED_SPIDERS) {
+                    Iterator<Map.Entry<String, Spider>> iterator = SPIDERS.entrySet().iterator();
+                    if (iterator.hasNext()) {
+                        Map.Entry<String, Spider> eldest = iterator.next();
+                        evictedId = eldest.getKey();
+                        evictedSpider = eldest.getValue();
+                        iterator.remove();
+                    }
+                }
+            }
+            if (evictedSpider != null) evict(evictedId, evictedSpider);
             return spider;
         }
     }
 
-    static void remove(String id) {
+    private static void evict(String id, Spider spider) {
         HOSTS.remove(id);
-        Spider spider = SPIDERS.remove(id);
         String siteKey = REGISTRATION_SITES.remove(id);
         if (siteKey != null && !REGISTRATION_SITES.containsValue(siteKey)) {
             SITE_PROXIES.remove(siteKey);
@@ -314,6 +339,14 @@ final class JarCatalog {
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    static void remove(String id) {
+        Spider spider;
+        synchronized (SPIDER_CACHE_LOCK) {
+            spider = SPIDERS.remove(id);
+        }
+        evict(id, spider);
     }
 
     /** Never route site-keyed traffic through unrelated plugin proxy handlers. */
