@@ -113,6 +113,7 @@ fun LibraryScreen(
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showBackup by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var showErrorLog by remember { mutableStateOf(false) }
     var showHidden by remember { mutableStateOf(false) }
     var watchedOnly by rememberSaveable { mutableStateOf(true) }
     val updates: UpdateViewModel = viewModel()
@@ -296,7 +297,11 @@ fun LibraryScreen(
             },
             onDismiss = { showAbout = false },
             onHiddenVideos = {showAbout=false;showHidden=true},
+            onErrorLog = { showAbout = false; showErrorLog = true },
         )
+    }
+    if (showErrorLog) {
+        ErrorLogDialog(onDismiss = { showErrorLog = false })
     }
     if (showHelp) {
         MissingVideosHelpDialog(onDismiss = { showHelp = false })

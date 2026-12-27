@@ -15,7 +15,7 @@ internal fun sourceImportMessage(imported:List<MediaSource>):String{
         when{
             failed>0&&samples.isNotEmpty()->{
                 append("。\n失败原因：")
-                samples.forEach{source->append("\n· “${source.name.take(18)}”：${source.notice.take(130)}")}
+                samples.forEach{source->append("\n· “${source.name.take(18)}”：${source.notice.take(180)}")}
                 if(failed>samples.size)append("\n…另有 ${failed-samples.size} 个接口不可用")
             }
             ready==0&&failed>0->append("。\n插件没有返回目录，可进入“管理播放源”查看每个站点的详情。")

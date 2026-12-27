@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.sp
 import com.oflinetok.app.ui.*
 import com.oflinetok.app.vault.VaultStore
 import com.oflinetok.app.vault.VaultBiometrics
+import com.github.catvod.utils.DiagLog
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +96,8 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     var loaded by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var pythonBusy by remember{mutableStateOf(false)}
+    var pythonStatus by remember{mutableStateOf("")}
+    var showLog by remember{mutableStateOf(false)}
     var nodeBusy by remember{mutableStateOf(false)}
     var draft by remember{mutableStateOf<SourceDraft?>(null)}
     var message by remember{mutableStateOf<String?>(null)}
@@ -251,14 +254,21 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
         val snapshot=sources
         val hiddenSnapshot=hiddenIds
         val privateSnapshot=revealHidden
+        DiagLog.log(context,"import","点击确认 name="+d.name+" file="+(d.file!=null)+" hasPrepared="+(prepared!=null)+" url="+d.url.take(120))
         scope.launch{
             val result=withContext(Dispatchers.IO){
                 runCatching{
                     val existing=d.original
                     val id=existing?.id?:java.util.UUID.randomUUID().toString()
                     val access=newAccess?:existing?.let{accessStore.get(it.id)}?:SourceAccess()
+                    DiagLog.step(context,"import","开始导入 name="+d.name+" id="+id)
                     val detected=when{
-                        prepared!=null->prepared.complete()
+                        prepared!=null->{
+                            DiagLog.step(context,"import","执行 prepared.complete")
+                            val rows=prepared.complete()
+                            DiagLog.step(context,"import","prepared.complete 完成 count="+rows.size+" ready="+rows.count{it.state==SourceImportState.Ready}+" failed="+rows.count{it.state==SourceImportState.Failed})
+                            rows
+                        }
                         existing!=null&&existing.url.isBlank()&&d.url.isBlank()->listOf(existing.copy(name=d.name.ifBlank{existing.name}))
                         else->SourceCatalog.loadSources(d.name,d.url.trim(),d.kind,id,access,context)
                     }
@@ -288,11 +298,13 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                     }
                     SourceCatalog.save(context,next)
                     (snapshot.map{it.id}.toSet()-next.map{it.id}.toSet()).forEach{accessStore.remove(it)}
+                    DiagLog.step(context,"import","保存完成 total="+next.size+" imported="+imported.size)
                     next to imported
                 }
             }
             busy=false
             result.onSuccess{(next,imported)->
+                DiagLog.log(context,"import","界面应用结果 imported="+imported.size+" kinds="+imported.map{it.kind?.name}.distinct())
                 saveHidden(SourceVisibility.afterImport(hiddenIds,d.original?.id,imported.map{it.id}.toSet()).intersect(next.map{it.id}.toSet()))
                 if(d.original==null&&revealHidden)lockHidden()
                 sources=next;remoteRows=emptyMap();pageError=null
@@ -302,7 +314,9 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
                 if(mode!=null&&!revealHidden)prefs.edit().putString("kind",mode?.name).apply()
                 group="";sourceFilter=null;search=""
                 if(importedKinds.isNotEmpty()) message=sourceImportMessage(imported)
+                DiagLog.log(context,"import","结果弹窗生成完成 messageLen="+(message?.length?:0))
             }.onFailure{
+                DiagLog.logError(context,"import","导入异常 name="+d.name,it)
                 if(d.original==null||SourceVisibility.belongs(d.original.id,hiddenIds,revealHidden)){message=SourceImportErrors.message(it);draft=d}
             }
         }
@@ -713,6 +727,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     if(manage){
         val sheet=rememberModalBottomSheetState(skipPartiallyExpanded=true)
         ModalBottomSheet(onDismissRequest={manage=false},sheetState=sheet,containerColor=MediaSurface){
+            LaunchedEffect(manage,pythonBusy){if(manage)pythonStatus=withContext(Dispatchers.IO){PythonModuleInstaller.status(context)}}
             Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
                 Text("管理播放源",style=MaterialTheme.typography.titleLarge,modifier=Modifier.weight(1f),color=Color.White)
                 Text(if(revealHidden)"私人影院"else"公开影院",color=MediaMuted)
@@ -720,21 +735,28 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
             Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 SourceImportEntry(Modifier.fillMaxWidth(),busy,{manage=false;draft=SourceDraft()},{manage=false;picker.launch(arrayOf("*/*"))})
             }
-            Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
-                Text("内置播放源引擎",color=MediaMuted)
-                Row{
+            Column(Modifier.fillMaxWidth().padding(horizontal=20.dp)) {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
+                    Text("内置播放源引擎",color=MediaMuted)
+                    TextButton(enabled=!busy,onClick={showLog=true}){Text("错误日志")}
+                }
+                Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!pythonBusy&&!busy,onClick={
-                        if(PythonModuleInstaller.isInstalled(context))message="Python 运行模块已安装，可点「重新识别」恢复 Python 站源"
-                        else{
-                            pythonBusy=true
-                            scope.launch{
-                                val result=withContext(Dispatchers.IO){runCatching{PythonModuleInstaller.download(context)}}
-                                pythonBusy=false
-                                result.onSuccess{PythonModuleInstaller.install(context,it)}
-                                    .onFailure{message="Python 引擎下载失败："+(it.localizedMessage?:"未知错误")}
-                            }
+                        pythonBusy=true
+                        scope.launch{
+                            val result=withContext(Dispatchers.IO){runCatching{PythonModuleInstaller.download(context)}}
+                            pythonBusy=false
+                            result.onSuccess{
+                                DiagLog.log(context,"python","下载完成，打开安装器")
+                                PythonModuleInstaller.install(context,it)
+                                message="请在系统安装界面完成安装；若提示签名冲突，先点「卸载Python引擎」再重装"
+                            }.onFailure{message="Python 引擎下载失败："+(it.localizedMessage?:"未知错误")}
                         }
-                    }){Text(when{pythonBusy->"正在下载Python引擎…";PythonModuleInstaller.isInstalled(context)->"Python引擎已安装";else->"安装Python引擎"})}
+                    }){Text(when{pythonBusy->"正在下载Python引擎…";else->"安装/重装Python引擎"})}
+                    if(PythonModuleInstaller.isInstalled(context))TextButton(enabled=!busy,onClick={PythonModuleInstaller.uninstall(context)}){Text("卸载Python引擎")}
+                }
+                if(pythonStatus.isNotBlank())Text("Python引擎："+pythonStatus,color=MediaMuted,style=MaterialTheme.typography.labelSmall)
+                Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!nodeBusy&&!busy,onClick={
                         if(NodeModuleInstaller.isInstalled(context))message="Node.js 运行模块已安装，可点「重新识别」恢复 Node.js 站源"
                         else{
@@ -777,6 +799,7 @@ internal fun SourceScreen(onViewerOpen:(Boolean)->Unit,onOpenSecurity:()->Unit={
     }
     remove?.let{s->AlertDialog(onDismissRequest={remove=null},title={Text("删除播放源？")},text={Text(s.name)},confirmButton={TextButton(onClick={remove=null;persist(sources.filterNot{it.id==s.id});sourceFilter=null;group=""}){Text("删除",color=MaterialTheme.colorScheme.error)}},dismissButton={TextButton(onClick={remove=null}){Text("取消")}})}
     message?.let{AlertDialog(onDismissRequest={message=null},title={Text("播放源")},text={Text(it)},confirmButton={TextButton(onClick={message=null}){Text("确定")}})}
+    if(showLog)ErrorLogDialog(onDismiss={showLog=false})
 }
 
 @Composable

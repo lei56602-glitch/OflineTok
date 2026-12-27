@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.widget.Toast
+import com.github.catvod.Runtime
+import com.github.catvod.utils.RuntimeModule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -27,6 +29,32 @@ internal object PythonModuleInstaller {
 
     fun isInstalled(context: Context): Boolean =
         runCatching { context.packageManager.getPackageInfo(PACKAGE, 0); true }.getOrDefault(false)
+
+    /** 校验已安装模块的签名、版本、ABI 与 payload 清单；返回给用户看的一句话。 */
+    fun status(context: Context): String {
+        if (!isInstalled(context)) return "未安装"
+        return runCatching {
+            val app = context.applicationContext
+            Runtime.set(app)
+            RuntimeModule.refresh()
+            RuntimeModule.PYTHON.require()
+            val info = app.packageManager.getPackageInfo(PACKAGE, 0)
+            "已安装 ${info.versionName}，校验通过"
+        }.getOrElse { error ->
+            "已安装但不可用：" + (error.message ?: error.javaClass.simpleName)
+        }
+    }
+
+    /** 打开系统卸载对话框，用于清除 FongMi 官方签名或旧版本模块。 */
+    fun uninstall(context: Context) {
+        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$PACKAGE"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(context, "无法打开卸载界面", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private fun abi(): String {
         val supported = Build.SUPPORTED_ABIS.orEmpty()

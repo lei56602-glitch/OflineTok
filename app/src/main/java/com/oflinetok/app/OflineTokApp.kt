@@ -8,8 +8,16 @@ import coil.decode.SvgDecoder
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.oflinetok.app.sources.RemoteCoverFetcher
+import com.github.catvod.Runtime
+import com.github.catvod.utils.DiagLog
 
 class OflineTokApp : Application(), ImageLoaderFactory {
+    override fun onCreate() {
+        super.onCreate()
+        Runtime.set(this)
+        DiagLog.install(this)
+    }
+
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .components {

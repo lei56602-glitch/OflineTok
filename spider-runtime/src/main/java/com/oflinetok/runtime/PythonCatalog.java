@@ -6,6 +6,7 @@ import com.github.catvod.Runtime;
 import com.github.catvod.crawler.Spider;
 import com.github.catvod.runtime.PythonRuntime;
 import com.github.catvod.utils.RuntimeModule;
+import com.github.catvod.utils.DiagLog;
 
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -46,6 +47,8 @@ final class PythonCatalog {
             SITE_KEYS.put(siteKey, id);
             return cached.spider;
         }
+        Context context = Runtime.context();
+        DiagLog.step(context, "python", "准备加载 Python 站源 api=" + api + " key=" + siteKey + " extLen=" + (ext == null ? 0 : ext.length()));
         // 用户可能刚装完 Python 模块就点了“重新识别”，先刷新安装状态缓存。
         try {
             RuntimeModule.refresh();
@@ -55,15 +58,20 @@ final class PythonCatalog {
             throw new IllegalStateException("Python 运行模块未安装：请打开「管理播放源」点「安装 Python 引擎」，装完再重新识别");
         }
         PythonRuntime runtime = RuntimeModule.PYTHON.entry(PythonRuntime.class);
-        runtime.check();
+        // FongMi PyLoader 的顺序：先 initialize() 启动 Chaquopy 平台，再检查模块健康状态。
+        DiagLog.step(context, "python", "initialize Python 运行时");
         runtime.initialize();
+        DiagLog.step(context, "python", "check Python 运行时");
+        runtime.check();
         FongMiCompatHost host = new FongMiCompatHost();
+        DiagLog.step(context, "python", "创建 Python spider " + api);
         Spider spider = runtime.spider(api, siteKey, host, host::getUserAgent);
         if (spider == null) throw new IllegalStateException("Python 站源初始化失败");
         spider.siteKey = siteKey;
-        Context context = Runtime.context();
         if (context == null) throw new IllegalStateException("运行引擎尚未就绪");
+        DiagLog.step(context, "python", "调用 Python spider.init " + api);
         spider.init(context, ext == null ? "" : ext);
+        DiagLog.step(context, "python", "Python spider.init 完成 " + api);
 
         SPIDERS.put(id, new Entry(spider, host));
         SITE_KEYS.put(siteKey, id);

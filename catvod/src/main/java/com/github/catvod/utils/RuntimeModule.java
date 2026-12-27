@@ -808,7 +808,8 @@ public enum RuntimeModule {
         try {
             getMetadata();
         } catch (IOException e) {
-            throw new IllegalStateException("Invalid " + title + " module", e);
+            String reason = e.getMessage();
+            throw new IllegalStateException("Invalid " + title + " module" + (reason == null || reason.isEmpty() ? "" : ": " + reason), e);
         }
     }
 

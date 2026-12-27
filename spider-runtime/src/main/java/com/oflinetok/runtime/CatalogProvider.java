@@ -7,6 +7,7 @@ import android.os.Bundle;
 import org.json.*;
 import java.util.concurrent.*;
 import com.github.catvod.crawler.Spider;
+import com.github.catvod.utils.DiagLog;
 
 /** Private in-app data service. JS/JAR registration is limited to same-app IPC. */
 public final class CatalogProvider extends ContentProvider {
@@ -15,6 +16,8 @@ public final class CatalogProvider extends ContentProvider {
     static CatalogProvider instance(){return instance;}
     private final ThreadPoolExecutor executor=new ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(4),new ThreadPoolExecutor.AbortPolicy());
     @Override public boolean onCreate(){
+        DiagLog.install(getContext());
+        DiagLog.step(getContext(),"engine","CatalogProvider.onCreate");
         store=new RegistrationStore(getContext());
         instance=this;
         try{com.github.catvod.Runtime.set(getContext());}catch(Throwable ignored){}
@@ -29,20 +32,50 @@ public final class CatalogProvider extends ContentProvider {
         Bundle b=new Bundle();b.putString("id",id);b.putString("json",raw);return b;
     }
     private static String string(Bundle b,String key,int limit){String s=b.getString(key,"");if(s.length()>limit)throw new IllegalArgumentException("input too large");return s;}
+    private static String brief(Bundle b){
+        if(b==null)return "";
+        String kind=b.getString("kind","http");
+        return "kind="+kind+" key="+b.getString("key","")+" name="+b.getString("name","")+" api="+b.getString("api","")+" jar="+trim(b.getString("jar",""),180)+" extendLen="+b.getString("extend","").length();
+    }
+    private static String trim(String value,int limit){if(value==null)return "";return value.length()<=limit?value:value.substring(0,limit)+"…";}
+    static String describe(Throwable error){
+        StringBuilder sb=new StringBuilder();
+        Throwable current=error;
+        for(int depth=0;current!=null&&depth<4;depth++){
+            if(depth>0)sb.append(" <- ");
+            sb.append(current.getClass().getSimpleName());
+            String message=current.getMessage();
+            if(message!=null&&!message.isEmpty())sb.append(": ").append(message.split("\n")[0]);
+            current=current.getCause();
+        }
+        String text=sb.toString();
+        return text.length()>300?text.substring(0,300)+"…":text;
+    }
     @Override public Bundle call(String method,String arg,Bundle input){
         // call() does not perform ordinary read/write permission checks automatically.
         if(android.os.Binder.getCallingUid()!=android.os.Process.myUid())throw new SecurityException("unauthorized client");
         if("status".equals(method)){Bundle b=new Bundle();b.putInt("version",2);return b;}
         if(input==null)return failure("缺少请求数据");
         Bundle request=new Bundle(input);
+        DiagLog.step(getContext(),"rpc","开始 "+method+" "+brief(input));
         Future<Bundle> task=null;
         try{
             task=executor.submit(()->execute(method,request));
-            return task.get(90,TimeUnit.SECONDS);
-        }catch(TimeoutException e){if(task!=null)task.cancel(true);return failure("引擎请求超时");}
-        catch(InterruptedException e){if(task!=null)task.cancel(true);Thread.currentThread().interrupt();return failure("请求取消");}
-        catch(RejectedExecutionException e){return failure("运行引擎繁忙");}
-        catch(ExecutionException e){Throwable cause=e.getCause();if(cause instanceof LinkageError||cause instanceof ClassNotFoundException){String name=cause.getMessage();return failure("插件运行失败："+(name==null||name.isEmpty()?"缺少运行类":cause.getClass().getSimpleName()+": "+name).substring(0,Math.min(220,(name==null||name.isEmpty()?"缺少运行类":cause.getClass().getSimpleName()+": "+name).length())));}String m=cause==null?null:cause.getMessage();if(m!=null&&!m.isEmpty())return failure((cause.getClass().getSimpleName()+": "+m.split("\n")[0]).substring(0,Math.min(160,(cause.getClass().getSimpleName()+": "+m.split("\n")[0]).length())));return failure("内置引擎未收到可用目录或播放地址");}
+            Bundle answer=task.get(90,TimeUnit.SECONDS);
+            if(answer!=null&&answer.getString("error")!=null)DiagLog.log(getContext(),"rpc","失败 "+method+" "+answer.getString("error"));
+            else DiagLog.log(getContext(),"rpc","完成 "+method+" "+brief(input));
+            return answer;
+        }catch(TimeoutException e){if(task!=null)task.cancel(true);DiagLog.logError(getContext(),"rpc","超时 "+method+" "+brief(input),e);return failure("引擎请求超时");}
+        catch(InterruptedException e){if(task!=null)task.cancel(true);Thread.currentThread().interrupt();DiagLog.logError(getContext(),"rpc","取消 "+method, e);return failure("请求取消");}
+        catch(RejectedExecutionException e){DiagLog.logError(getContext(),"rpc","繁忙 "+method+" "+brief(input),e);return failure("运行引擎繁忙");}
+        catch(ExecutionException e){
+            Throwable cause=e.getCause();
+            DiagLog.stepError(getContext(),"rpc-fail","执行失败 "+method+" "+brief(input),cause);
+            String detail=describe(cause==null?e:cause);
+            if(detail.isEmpty())detail="内置引擎未收到可用目录或播放地址";
+            if(cause instanceof LinkageError||cause instanceof ClassNotFoundException)return failure(("插件运行失败："+detail).substring(0,Math.min(300,("插件运行失败："+detail).length())));
+            return failure(detail.substring(0,Math.min(300,detail.length())));
+        }
     }
     private static boolean hasHeaders(JSONObject row,String key){String value=row.optString(key,"").trim();return !value.isEmpty()&&!"{}".equals(value)&&!"null".equals(value);}
     private Bundle execute(String method,Bundle b) throws Exception{

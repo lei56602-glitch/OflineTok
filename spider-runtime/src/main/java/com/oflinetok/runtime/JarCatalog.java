@@ -6,6 +6,7 @@ import com.github.catvod.crawler.Spider;
 import com.github.catvod.net.Net;
 import com.github.catvod.utils.Local;
 import com.github.catvod.utils.RuntimeModule;
+import com.github.catvod.utils.DiagLog;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -133,12 +134,20 @@ final class JarCatalog {
         synchronized (lock(cacheKey)) {
             ready = LOADERS.get(cacheKey);
             if (ready != null) return ready;
-            if (!file.isFile() || !checksum(file, md5)) download(url, md5, file, dir);
+            DiagLog.step(context, "jar", "准备插件 cacheKey=" + cacheKey + " url=" + url + " md5=" + md5 + " cached=" + file.isFile() + " size=" + (file.isFile() ? file.length() : 0));
+            if (!file.isFile() || !checksum(file, md5)) {
+                DiagLog.step(context, "jar", "开始下载插件 " + url);
+                download(url, md5, file, dir);
+                DiagLog.step(context, "jar", "插件下载完成 size=" + file.length());
+            }
             file.setReadOnly();
             File optimized = new File(context.getCodeCacheDir(), "spider_" + cacheKey);
             if (!optimized.isDirectory() && !optimized.mkdirs()) throw new IllegalStateException("插件运行目录不可用");
+            DiagLog.step(context, "jar", "创建 DexClassLoader " + file.getName());
             DexClassLoader loader = new DexClassLoader(file.getAbsolutePath(), optimized.getAbsolutePath(), dir.getAbsolutePath(), RuntimeModule.getSpiderClassLoader());
+            DiagLog.step(context, "jar", "调用插件 Init.init");
             initDex(loader, context);
+            DiagLog.step(context, "jar", "插件 Init.init 完成，注册 Proxy");
             captureProxy(cacheKey, loader);
             LOADERS.put(cacheKey, loader);
             return loader;
@@ -244,6 +253,7 @@ final class JarCatalog {
             if (cached != null) return cached;
             if (!isSupportedApi(api)) throw new IllegalArgumentException("不支持的插件接口");
             DexClassLoader loader = loader(context, jar);
+            DiagLog.step(context, "jar", "实例化站点类 " + api + " key=" + siteKey);
             Spider spider;
             try {
                 spider = (Spider) loader.loadClass("com.github.catvod.spider." + api.substring(4)).getDeclaredConstructor().newInstance();
@@ -269,7 +279,9 @@ final class JarCatalog {
             } catch (Throwable ignored) {
                 // FongMi 风格插件不关心宿主能力对象
             }
+            DiagLog.step(context, "jar", "调用 spider.init " + api + " key=" + siteKey + " extLen=" + (ext == null ? 0 : ext.length()));
             spider.init(context, ext == null ? "" : ext);
+            DiagLog.step(context, "jar", "spider.init 完成 " + api + " key=" + siteKey);
             // FongMi/CatVod local proxy URLs identify their spider by siteKey.
             Method proxy = PROXIES.values().stream()
                     .filter(m -> m.getDeclaringClass().getClassLoader() == loader)
